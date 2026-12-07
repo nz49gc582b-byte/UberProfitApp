@@ -155,10 +155,11 @@ public struct SettingsHomeView: View {
             // 5. Automação
             Section {
                 Toggle("Registrar corrida aceita automaticamente", isOn: $config.autoDetectAcceptedRides)
+                Toggle("Perguntar quando estiver em dúvida", isOn: $config.askWhenUnsureAccept)
             } header: {
                 Text("Registro de Corridas")
             } footer: {
-                Text("Salva a corrida em Ganhos somente quando a tela da Uber ou da 99 confirma o início do deslocamento até o passageiro.")
+                Text("Salva a corrida em Ganhos somente quando a tela da Uber ou da 99 confirma o aceite. Em corrida encaixada (já em corrida), se a tela mudou mas sem certeza, chega uma notificação silenciosa com o botão \"Sim, aceitei\" para salvar com 1 toque.")
             }
 
             // 6. Alertas Visuais e Voz

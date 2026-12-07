@@ -221,6 +221,34 @@ public final class ContentViewModel: ObservableObject {
             }
         }
 
+        udpListener.onRideMaybeAccepted = { [weak self] offer, reason in
+            Task { @MainActor in
+                guard let self = self else { return }
+                guard self.config.autoDetectAcceptedRides else { return }
+                let analysis = ProfitCalculator.evaluate(offer: offer, settings: self.currentSettings)
+                // Já registrada (ex.: o aceite foi detectado logo depois)? Não pergunta.
+                if self.isRideAlreadyAccepted(analysis) { return }
+                if !self.history.contains(where: { $0.isSameOffer(as: analysis) }) {
+                    self.history.insert(analysis, at: 0)
+                    self.persistence.saveHistory(self.history)
+                }
+                if self.config.askWhenUnsureAccept {
+                    self.addLog("Corrida encaixada em dúvida: [\(offer.appSource)] \(Fmt.brl(offer.fareBRL)) — pergunta enviada por notificação. (\(reason))", kind: .unknown)
+                    self.notificationManager.sendMaybeAcceptedPrompt(analysis: analysis)
+                } else {
+                    self.addLog("Corrida encaixada em dúvida: [\(offer.appSource)] \(Fmt.brl(offer.fareBRL)) — não registrada (perguntas desligadas).", kind: .unknown)
+                }
+            }
+        }
+
+        notificationManager.onConfirmMaybeAcceptedRide = { [weak self] offer in
+            Task { @MainActor in
+                guard let self = self else { return }
+                let analysis = ProfitCalculator.evaluate(offer: offer, settings: self.currentSettings)
+                self.acceptRide(analysis, source: "confirmada pelo motorista", showFeedback: false)
+            }
+        }
+
         udpListener.onRideAcceptedDetected = { [weak self] in
             Task { @MainActor in
                 guard let self = self else { return }

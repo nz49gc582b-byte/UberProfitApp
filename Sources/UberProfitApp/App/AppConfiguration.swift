@@ -15,6 +15,7 @@ public final class AppConfiguration: ObservableObject {
     @AppStorage("dailyNetGoalBRL") public var dailyNetGoalBRL: Double = 250.00
     @AppStorage("extraDailyExpenseBRL") public var extraDailyExpenseBRL: Double = 0.00
     @AppStorage("autoDetectAcceptedRides") public var autoDetectAcceptedRides: Bool = true
+    @AppStorage("askWhenUnsureAccept") public var askWhenUnsureAccept: Bool = true
 
     @AppStorage("voiceAlertsEnabled") public var voiceAlertsEnabled: Bool = true
     @AppStorage("voiceSpeechStyleRaw") public var voiceSpeechStyleRaw: String = VoiceSpeechStyle.full.rawValue

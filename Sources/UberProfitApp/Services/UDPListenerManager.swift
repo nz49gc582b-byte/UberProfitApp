@@ -14,6 +14,8 @@ public final class UDPListenerManager: ObservableObject {
     public var onClearCardRequested: (@Sendable () -> Void)?
     public var onRideAcceptedDetected: (@Sendable () -> Void)?
     public var onRideAcceptedWithOffer: (@Sendable (RideOfferPayload, String, TimeInterval?) -> Void)?
+    /// Corrida encaixada em dúvida: a extensão não teve certeza se o motorista aceitou (pergunta ao motorista)
+    public var onRideMaybeAccepted: (@Sendable (RideOfferPayload, String) -> Void)?
     /// kind: "DECLINED" | "UNKNOWN" | "SNAPSHOT"
     public var onRideOutcome: (@Sendable (String, String) -> Void)?
     public var onHeartbeatReceived: (@Sendable () -> Void)?
@@ -151,6 +153,18 @@ public final class UDPListenerManager: ObservableObject {
     }
 
     nonisolated private func handleIncomingData(_ data: Data) {
+        if let acceptedEvent = try? JSONDecoder().decode(AcceptedRideEventPayload.self, from: data),
+           acceptedEvent.status == "RIDE_MAYBE_ACCEPTED" {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastPacketTime = Date()
+                self.broadcastActive = true
+                self.onHeartbeatReceived?()
+                self.onRideMaybeAccepted?(acceptedEvent.offer, acceptedEvent.triggerReason)
+            }
+            return
+        }
+
         if let acceptedEvent = try? JSONDecoder().decode(AcceptedRideEventPayload.self, from: data),
            (acceptedEvent.status == "RIDE_ACCEPTED" || acceptedEvent.status == "RIDE_ACCEPTED_CORRECTION") {
             let replaceTs = (acceptedEvent.status == "RIDE_ACCEPTED_CORRECTION") ? acceptedEvent.previousOfferTimestamp : nil
