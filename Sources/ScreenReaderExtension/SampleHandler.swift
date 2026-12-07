@@ -81,6 +81,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     private var isDriverCurrentlyOnTrip: Bool = false
     private var wasInActiveTripWhenOfferArrived: Bool = false
     private var didFinishPreviousTripAfterOffer: Bool = false
+    private var finishedPreviousTripTime: TimeInterval = 0
     private var preOfferScreenSnapshot: String = ""
     private var lastAcceptedHitTime: TimeInterval = 0
     private var foreignFrameCount: Int = 0
@@ -321,13 +322,15 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             normalizedAll.contains("SIGA EM FRENTE") ||
             normalizedAll.contains("SIGA PELA")
 
-        if didSendAcceptedForLastOffer {
-            // Nova oferta começando: se havia QUALQUER tela de app de motorista guardada como "tela base"
-            // (ou o mapa de navegação está aberto), é corrida encaixada (motorista já em corrida).
-            wasInActiveTripWhenOfferArrived = isDriverCurrentlyOnTrip || hasTopNavWhileCardOpen || !preOfferScreenSnapshot.isEmpty
+        let isNewOfferSession = didSendAcceptedForLastOffer || (lastValidOfferSeenTime > 0 && (timestamp - lastValidOfferSeenTime) > 5.0)
+        if isNewOfferSession {
+            // Nova oferta começando: limpa candidatos antigos e define com precisão se já estamos em corrida
+            candidatePool.removeAll()
+            wasInActiveTripWhenOfferArrived = isDriverCurrentlyOnTrip || hasTopNavWhileCardOpen
             novelPanelStreak = 0
             sawAmbiguousChange = false
             didFinishPreviousTripAfterOffer = false
+            finishedPreviousTripTime = 0
         }
 
         // Atualiza o pool de candidatos com cada card visível na tela (sem misturar dados entre cards!)
@@ -440,7 +443,8 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
 
         var results: [ParsedCardBlock] = []
 
-        if fareLineIndices.count >= 2 {
+        let isSingleNegociaCard = lowerAll.contains("aceitar por r$") || lowerAll.contains("aceitar por rs")
+        if fareLineIndices.count >= 2 && !isSingleNegociaCard {
             // MODO LISTA (2 ou mais preços de corridas empilhados na tela):
             // Cada bloco vai da linha do preço atual até a linha anterior ao próximo preço!
             for k in 0..<fareLineIndices.count {
@@ -476,7 +480,13 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         let lower = line.text.lowercased()
         if lower.contains("incluíd") ||
            lower.contains("incluid") ||
+           lower.contains("inclus") ||
            lower.contains("incl.") ||
+           lower.contains("taxa de parada") ||
+           lower.contains("corrida longa") ||
+           lower.contains("bônus") ||
+           lower.contains("bonus") ||
+           lower.contains("adicional") ||
            lower.contains("tarifa base") ||
            lower.contains("dinâmica") ||
            lower.contains("dinamica") ||
@@ -548,25 +558,33 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         )
     }
 
-    // MARK: - Motor de Detecção de Corrida Aceita (v3)
+    // MARK: - Motor de Detecção de Corrida Aceita (v4)
     //
-    // Princípio: só vira "aceita" aquilo que MUDOU na tela depois que o card da oferta sumiu.
-    //  • Antes de cada oferta o motor guarda a "tela base" (o que o motorista via: mapa ocioso, corrida em andamento, etc.).
-    //  • Frases e sinais que JÁ estavam na tela base (ex.: "Cheguei"/"Cancelar corrida" da corrida 1 em andamento) nunca contam.
-    //  • Corrida encaixada (já em corrida): o painel da corrida precisa MUDAR de verdade (linhas novas, endereço do novo embarque)
-    //    por vários quadros seguidos. Se ficou em dúvida, não registra sozinho: pergunta por notificação com 1 toque.
+    // Regras fundamentais (validadas contra prints reais da 99 e Uber):
+    //  1. Telas de "Solicitações" / Lista da 99 ("Escolha uma", "Km até o embarque", "Fazer nova oferta",
+    //     "Ainda buscando", "Mapa de Chamadas", "Solicitaçõe...") NUNCA podem registrar corrida.
+    //  2. Telas de fim de corrida ("Finalizar corrida", "Deslize para finalizar", "Avalie o passageiro",
+    //     "Receber dinheiro") NUNCA podem registrar corrida — apenas sinalizam que a Corrida 1 terminou.
+    //  3. Corrida encaixada (toca enquanto você já está na Corrida 1):
+    //     • Enquanto a Corrida 1 ainda rola: fica guardada por até 6 minutos. Só registra na hora se
+    //       aparecer confirmação explícita de fila ("Próxima corrida", "Corrida na fila", "Corrida aceita")
+    //       ou a rua de embarque da Corrida 2 (que não existia na Corrida 1). Botões da Corrida 1 jamais disparam.
+    //     • Ao finalizar a Corrida 1: abre janela de 25s. Se voltar para "Buscando" → recusada (zero falso aceite).
+    //       Se pular direto para o embarque da Corrida 2 → registra automaticamente.
+    //       Se ficar em dúvida depois dos 25s → pergunta por notificação silenciosa com 1 toque.
 
-    /// Janela em que o app espera a confirmação do aceite depois que o card sumiu.
     private func pendingWindowSeconds() -> TimeInterval {
         if !wasInActiveTripWhenOfferArrived { return 35.0 }
-        return didFinishPreviousTripAfterOffer ? 240.0 : 16.0
+        if didFinishPreviousTripAfterOffer && finishedPreviousTripTime > 0 {
+            return max((finishedPreviousTripTime - lastValidOfferSeenTime) + 45.0, 45.0)
+        }
+        return 360.0
     }
 
     private static func wordTokens(_ normalized: String) -> [String] {
         normalized.components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 3 }
     }
 
-    /// Linhas "de painel" (texto grande na metade de baixo da tela). Rótulos pequenos do mapa ficam de fora.
     private func panelLines(from lines: [RecognizedLine]) -> [String] {
         var result: [String] = []
         for line in lines where line.midY < 0.45 && line.height >= 0.016 {
@@ -579,34 +597,25 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         return result
     }
 
-    /// Linhas do painel cujas palavras (menos da metade) já existiam na tela base.
-    private func novelPanelLines(_ lines: [String], baselineWords: Set<String>) -> [String] {
-        lines.filter { line in
-            let words = line.split(separator: " ").map(String.init)
-            guard !words.isEmpty else { return false }
-            let known = words.filter { baselineWords.contains($0) }.count
-            return Double(known) / Double(words.count) < 0.5
-        }
-    }
-
-    /// Encerra uma oferta pendente que passou da janela. Em corrida encaixada com alguma mudança suspeita
-    /// (ou sem tela base confiável), pergunta ao motorista em vez de adivinhar.
+    /// Encerra uma oferta pendente que passou da janela.
+    /// Só pergunta ao motorista se a Corrida 1 acabou de ser finalizada e a tela ficou ambígua (nem "Buscando", nem embarque claro).
     private func settleExpiredOffer() {
-        let stackedPending = wasInActiveTripWhenOfferArrived && !didFinishPreviousTripAfterOffer
         let freshest = candidatePool.map { $0.lastSeenTime }.max() ?? 0
         let session = candidatePool.filter { freshest - $0.lastSeenTime <= 6.0 }
         let target = session.max(by: { $0.lastSeenTime < $1.lastSeenTime })
-        let shouldAsk = stackedPending && (sawAmbiguousChange || preOfferPanelLines.isEmpty)
+        let shouldAsk = wasInActiveTripWhenOfferArrived && didFinishPreviousTripAfterOffer && sawAmbiguousChange
 
         acceptedHitCount = 0
         idleHitCount = 0
         novelPanelStreak = 0
         sawAmbiguousChange = false
+        didFinishPreviousTripAfterOffer = false
+        finishedPreviousTripTime = 0
         candidatePool.removeAll()
         didSendAcceptedForLastOffer = true
 
         if shouldAsk, let target = target {
-            sendMaybeAcceptedViaUDP(target.payload, reason: "Corrida encaixada: a tela mudou mas sem confirmação clara")
+            sendMaybeAcceptedViaUDP(target.payload, reason: "Corrida encaixada após finalizar a anterior (sem confirmação clara)")
         } else {
             sendPingStatus(status: "RIDE_UNKNOWN")
         }
@@ -621,29 +630,45 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         let upper = allScreenText.uppercased()
         let normalizedUpper = Self.stripDiacritics(upper)
         let isIdle = isIdleRadarScreen(upper: upper, normalizedUpper: normalizedUpper, cleanLines: cleanLines)
+        let isListUI = isSolicitacoesListScreen(normalizedUpper)
+        let isDropoff = isDropoffOrFinishingScreen(normalizedUpper)
         let remnants = classifyOfferCardRemnants(upper: upper, normalizedUpper: normalizedUpper, cardLines: cardLines)
 
-        // A. Sem oferta pendente: aprende continuamente a "tela base" (o que o motorista estava vendo antes da próxima oferta)
+        // A. Sem oferta pendente: aprende continuamente se o motorista está livre ou em corrida ativa
         if didSendAcceptedForLastOffer || candidatePool.isEmpty || lastValidOfferSeenTime <= 0 {
             if isIdle {
                 isDriverCurrentlyOnTrip = false
                 preOfferScreenSnapshot = ""
                 preOfferPanelLines = []
-            } else if remnants != .hard &&
-                        !isOtherNonDriverApp(normalizedUpper) &&
-                        (remnants == .none ? (hasDriverContext(normalizedUpper) || hasActiveTripOrNavigationIndicators(normalizedUpper))
-                                           : hasActiveTripOrNavigationIndicators(normalizedUpper)) {
+            } else if isListUI || remnants == .hard {
+                // Tela de Solicitações / Lista / Card nunca marca o motorista como "em corrida"
+                return
+            } else if !isOtherNonDriverApp(normalizedUpper) &&
+                        (hasActiveTripOrNavigationIndicators(normalizedUpper) || isDropoff) {
+                isDriverCurrentlyOnTrip = true
                 preOfferScreenSnapshot = normalizedUpper
                 preOfferPanelLines = panelLines(from: cardLines)
-                if hasActiveTripOrNavigationIndicators(normalizedUpper) {
-                    isDriverCurrentlyOnTrip = true
-                }
             }
             return
         }
 
         let elapsed = now - lastValidOfferSeenTime
         guard elapsed >= 0.35 else { return }
+
+        // Tela de desembarque / finalização / pagamento / avaliação da Corrida 1:
+        // Roda ANTES do timeout para não expirar enquanto o passageiro está pagando ou descendo do carro!
+        // E jamais pode disparar aceite.
+        if isDropoff {
+            acceptedHitCount = 0
+            novelPanelStreak = 0
+            if wasInActiveTripWhenOfferArrived {
+                didFinishPreviousTripAfterOffer = true
+                finishedPreviousTripTime = now
+                preOfferScreenSnapshot = ""
+                preOfferPanelLines = []
+            }
+            return
+        }
 
         if elapsed > pendingWindowSeconds() {
             settleExpiredOffer()
@@ -654,26 +679,29 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         let freshestSeen = candidatePool.map { $0.lastSeenTime }.max() ?? now
         let sessionPoolForDecision = candidatePool.filter { freshestSeen - $0.lastSeenTime <= 6.0 }
 
-        let stackedPending = wasInActiveTripWhenOfferArrived && !didFinishPreviousTripAfterOffer
+        let isStillOnPreviousTrip = wasInActiveTripWhenOfferArrived && !didFinishPreviousTripAfterOffer
 
-        // Snapshot de diagnóstico (a cada 2,0s durante a janela)
-        if elapsed <= 35.0 && (now - lastSnapshotTime) >= 2.0 {
+        // Snapshot de diagnóstico (a cada 2,0s nos primeiros 35s, ou nos 25s pós-finalização da Corrida 1)
+        let inPostDropoffLogWindow = didFinishPreviousTripAfterOffer && finishedPreviousTripTime > 0 && (now - finishedPreviousTripTime) <= 25.0
+        if (elapsed <= 35.0 || inPostDropoffLogWindow) && (now - lastSnapshotTime) >= 2.0 {
             lastSnapshotTime = now
-            let modeTag = wasInActiveTripWhenOfferArrived ? "[ENCAIXADA]" : (sessionPoolForDecision.count > 1 ? "[LISTA:\(sessionPoolForDecision.count)]" : "[LIVRE]")
+            let modeTag = wasInActiveTripWhenOfferArrived
+                ? (didFinishPreviousTripAfterOffer ? "[POS-CORRIDA1]" : "[ENCAIXADA]")
+                : (sessionPoolForDecision.count > 1 ? "[LISTA:\(sessionPoolForDecision.count)]" : "[LIVRE]")
             let flat = upper.replacingOccurrences(of: "\n", with: " | ")
             sendTextStatus(status: "SCREEN_SNAPSHOT", text: "\(modeTag) " + String(flat.prefix(360)))
         }
 
-        let nsRangeAll = NSRange(upper.startIndex..<upper.endIndex, in: upper)
-        let hasPriceOnScreen = extractMainFareBRL(from: cardLines) != nil
-        let hasListStepsOnScreen = Self.stepInsideParenRegex.firstMatch(in: upper, options: [], range: nsRangeAll) != nil
-
-        // 1. Motorista saiu do app de corrida (WhatsApp, Instagram, Maps, Tela de Início...): a oferta pendente morre.
+        // 1. Motorista saiu para outro app (WhatsApp, Instagram, YouTube, Tela de Início...):
+        //    No modo livre encerra a oferta pendente para não registrar sozinho; em corrida encaixada apenas pausa sem concluir.
         let otherApp = isOtherNonDriverApp(normalizedUpper)
         let hasDriverEvidence = !otherApp && (
             remnants != .none ||
             isIdle ||
+            isListUI ||
+            isDropoff ||
             hasDriverContext(normalizedUpper) ||
+            hasActiveTripOrNavigationIndicators(normalizedUpper) ||
             sessionPoolForDecision.contains(where: { pickupMatches($0, in: normalizedUpper) })
         )
         if hasDriverEvidence {
@@ -681,7 +709,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         } else {
             foreignFrameCount += 1
             acceptedHitCount = 0
-            let limit = otherApp ? 2 : (wasInActiveTripWhenOfferArrived ? Int.max : 8)
+            let limit = wasInActiveTripWhenOfferArrived ? Int.max : (otherApp ? 2 : 8)
             if foreignFrameCount >= limit {
                 foreignFrameCount = 0
                 idleHitCount = 0
@@ -701,25 +729,21 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             return
         }
 
-        // 3. Ainda é card/lista de ofertas (preço, "Aceitar por R$", "(X min Y km)"...): não conclui nada.
-        //    Exceção: o rádio vazio da 99 ("Solicitações (5) ... Mais >" + "Buscando") sem preço nem trajeto.
-        let isCollapsedListOnly = isIdle && !hasPriceOnScreen && !hasListStepsOnScreen
-        if remnants == .hard && !isCollapsedListOnly {
-            acceptedHitCount = 0
-            return
-        }
+        let nsRangeAll = NSRange(upper.startIndex..<upper.endIndex, in: upper)
+        let hasPriceOnScreen = extractMainFareBRL(from: cardLines) != nil
+        let hasListStepsOnScreen = Self.stepInsideParenRegex.firstMatch(in: upper, options: [], range: nsRangeAll) != nil
 
-        // 4. Tela ociosa (radar "Buscando"/"Você está online"): a oferta foi recusada/expirou.
-        //    Em corrida encaixada o simples cabeçalho "Solicitações" não prova nada (pode aparecer com a corrida 1 em andamento).
-        let onlySolicitacoesHeader = normalizedUpper.contains("SOLICITACOES") &&
-            !normalizedUpper.contains("BUSCANDO") && !normalizedUpper.contains("ONLINE") && !normalizedUpper.contains("OFFLINE")
-        let idleForDecision = isIdle && !(stackedPending && onlySolicitacoesHeader)
-        if idleForDecision {
+        // 4. Tela ociosa (radar "Buscando", "Ainda buscando solicitações", "Mapa de Chamadas", "Você está online"):
+        //    A oferta foi recusada ou expirou → encerra imediatamente e volta o motorista para livre.
+        if isIdle && !hasPriceOnScreen && !hasListStepsOnScreen {
             acceptedHitCount = 0
             idleHitCount += 1
-            if idleHitCount >= 2 && elapsed >= 1.8 {
+            if idleHitCount >= 2 && elapsed >= 1.5 {
                 idleHitCount = 0
                 isDriverCurrentlyOnTrip = false
+                wasInActiveTripWhenOfferArrived = false
+                didFinishPreviousTripAfterOffer = false
+                finishedPreviousTripTime = 0
                 preOfferScreenSnapshot = ""
                 preOfferPanelLines = []
                 novelPanelStreak = 0
@@ -732,34 +756,15 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             return
         }
 
-        // 5. Se a oferta tocou durante uma corrida em andamento e o motorista está encerrando essa corrida,
-        //    a "tela base" antiga deixa de valer (a próxima tela será da corrida nova, se ele aceitou).
-        if wasInActiveTripWhenOfferArrived && !didFinishPreviousTripAfterOffer {
-            let isFinishingPreviousTripScreen =
-                normalizedUpper.contains("FINALIZAR CORRIDA") ||
-                normalizedUpper.contains("FINALIZAR VIAGEM") ||
-                normalizedUpper.contains("CONCLUIR VIAGEM") ||
-                normalizedUpper.contains("CONCLUIR CORRIDA") ||
-                normalizedUpper.contains("ENCERRAR CORRIDA") ||
-                normalizedUpper.contains("RECEBER DINHEIRO") ||
-                normalizedUpper.contains("VALOR A COBRAR") ||
-                normalizedUpper.contains("CONFIRMAR PAGAMENTO") ||
-                normalizedUpper.contains("AVALIE O PASSAGEIRO") ||
-                normalizedUpper.contains("AVALIAR PASSAGEIRO") ||
-                normalizedUpper.contains("COMO FOI A VIAGEM") ||
-                normalizedUpper.contains("COMO FOI A CORRIDA")
-
-            if isFinishingPreviousTripScreen {
-                didFinishPreviousTripAfterOffer = true
-                preOfferScreenSnapshot = ""
-                preOfferPanelLines = []
-                acceptedHitCount = 0
-                novelPanelStreak = 0
-                return
-            }
+        // 5. Ainda está dentro da tela de Solicitações / Lista da 99 ("Escolha uma", "Km até o embarque",
+        //    "Fazer nova oferta", "1 nova(s) corrida(s)", "Solicitaçõe...") ou ainda há restos HARD de card:
+        //    BLOQUEIA 100% qualquer aceite!
+        if isListUI || remnants == .hard {
+            acceptedHitCount = 0
+            return
         }
 
-        // 6. Sinais de aceite — SEMPRE comparados com a tela base (novidade)
+        // 6. Sinais de aceite
         let baseline = preOfferScreenSnapshot
         let hasBaseline = !baseline.isEmpty
         let driverContext = hasDriverContext(normalizedUpper)
@@ -767,65 +772,101 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         var matchedReason: String? = nil
         var confidenceWeight: Int = 0
 
-        let strongPhrases: [(pattern: String, label: String)] = [
-            ("CORRIDA ACEITA", "Corrida aceita"),
-            ("VIAGEM ACEITA", "Viagem aceita"),
-            ("PROXIMA CORRIDA", "Próxima corrida na fila"),
-            ("PROXIMA VIAGEM", "Próxima viagem na fila"),
-            ("ADICIONADA A FILA", "Corrida adicionada à fila"),
-            ("CORRIDA NA FILA", "Corrida na fila"),
-            ("INICIAR VIAGEM", "Iniciar viagem"),
-            ("INICIAR CORRIDA", "Iniciar corrida"),
-            ("INICIAR UBER", "Iniciar Uber"),
-            ("IR PARA O EMBARQUE", "Ir para o embarque"),
-            ("ATE O EMBARQUE", "Até o embarque"),
-            ("LOCAL DE EMBARQUE", "Local de embarque"),
-            ("PONTO DE EMBARQUE", "Ponto de embarque"),
-            ("EMBARQUE DE ", "Embarque de passageiro"),
-            ("EMBARQUE EM ", "Embarque em"),
-            ("A CAMINHO D", "A caminho do passageiro"),
-            ("CHEGUEI", "Botão Cheguei"),
-            ("VOCE CHEGOU", "Você chegou"),
-            ("DESLIZE PARA", "Deslize para iniciar/chegar"),
-            ("AGUARDANDO PASSAGEIRO", "Aguardando passageiro"),
-            ("BUSCAR PASSAGEIRO", "Buscar passageiro"),
-            ("BUSCANDO PASSAGEIRO", "Buscando passageiro"),
-            ("PEGAR PASSAGEIRO", "Pegar passageiro"),
-            ("INDO BUSCAR", "Indo buscar"),
-            ("INDO ATE", "Indo até passageiro"),
-            ("ENCONTRAR COM", "Encontrar com passageiro"),
-            ("ENCONTRO COM", "Encontro com passageiro"),
-            ("FALAR COM PASSAGEIRO", "Falar com passageiro"),
-            ("NOTIFICAR PASSAGEIRO", "Notificar passageiro"),
-            ("LIGAR PARA PASSAGEIRO", "Ligar para passageiro"),
-            ("CONECTANDO AO PASSAGEIRO", "Conectando ao passageiro"),
-            ("CANCELAR VIAGEM", "Cancelar viagem"),
-            ("CANCELAR CORRIDA", "Cancelar corrida")
-        ]
-        // Frases que também aparecem em conversas ("cheguei!") valem só 1 ponto e só em tela com texto de app de corrida
-        let ambiguousPatterns: Set<String> = [
-            "CHEGUEI", "VOCE CHEGOU", "DESLIZE PARA", "ENCONTRAR COM", "ENCONTRO COM", "INDO ATE", "INDO BUSCAR",
-            "PEGAR PASSAGEIRO", "FALAR COM PASSAGEIRO", "EMBARQUE EM ", "ATE O EMBARQUE"
-        ]
+        if isStillOnPreviousTrip {
+            // MODO ENCAIXADA — CORRIDA 1 AINDA EM ANDAMENTO:
+            // Só registra imediatamente com confirmação EXPLÍCITA de fila/próxima corrida ou a rua de embarque
+            // da Corrida 2 aparecendo pela primeira vez. Botões da Corrida 1 (Cheguei, Navegar, Cancelar...) são ignorados.
+            let stackedQueuePhrases: [(pattern: String, label: String)] = [
+                ("CORRIDA ACEITA", "Corrida encaixada aceita"),
+                ("VIAGEM ACEITA", "Viagem encaixada aceita"),
+                ("PROXIMA CORRIDA", "Próxima corrida na fila"),
+                ("PROXIMA VIAGEM", "Próxima viagem na fila"),
+                ("ADICIONADA A FILA", "Corrida adicionada à fila"),
+                ("CORRIDA NA FILA", "Corrida na fila"),
+                ("EM FILA", "Corrida na fila"),
+                ("A SEGUIR:", "Próxima corrida a seguir")
+            ]
 
-        for item in strongPhrases {
-            guard normalizedUpper.contains(item.pattern) else { continue }
-            // Já estava na tela antes da oferta (ex.: botão "Cheguei" da corrida 1)? Então não prova que a nova foi aceita.
-            if hasBaseline && baseline.contains(item.pattern) { continue }
-            let ambiguous = ambiguousPatterns.contains(item.pattern)
-            if ambiguous && !driverContext { continue }
-            matchedReason = item.label
-            confidenceWeight = ambiguous ? 1 : 2
-            break
-        }
+            for item in stackedQueuePhrases where normalizedUpper.contains(item.pattern) {
+                if hasBaseline && baseline.contains(item.pattern) { continue }
+                matchedReason = item.label
+                confidenceWeight = 2
+                break
+            }
 
-        if matchedReason == nil && !hasBaseline {
-            // TELA BASE OCIOSA (motorista livre): sinais de navegação até o embarque
+            if matchedReason == nil && remnants == .none && elapsed >= 1.2 {
+                for candidate in sessionPoolForDecision where candidate.pickupStreet.count >= 6 || candidate.pickupKeywords.count >= 2 {
+                    let wasAlreadyInRide1 = hasBaseline && pickupMatches(candidate, in: baseline)
+                    if !wasAlreadyInRide1 && pickupMatches(candidate, in: normalizedUpper) {
+                        matchedReason = "Embarque da encaixada (\(candidate.pickupStreet))"
+                        confidenceWeight = 1
+                        break
+                    }
+                }
+            }
+        } else {
+            // MODO LIVRE — ou logo APÓS FINALIZAR A CORRIDA 1 (se a 99/Uber abriu direto o embarque da Corrida 2):
+            // Após finalizar a Corrida 1, aguarda 1,2s para não confundir 1 quadro de transição antes de "Buscando".
+            let postDropoffElapsed = (didFinishPreviousTripAfterOffer && finishedPreviousTripTime > 0)
+                ? (now - finishedPreviousTripTime)
+                : elapsed
+            if didFinishPreviousTripAfterOffer && postDropoffElapsed < 1.2 {
+                return
+            }
 
-            // Sinais fracos só valem com a tela 100% limpa de card E com texto de app de corrida
-            if remnants == .none && driverContext {
+            // Frases exclusivas de embarque/corrida iniciada (removidos "ATE O EMBARQUE" e "DESLIZE PARA" genéricos!)
+            let pickupStrongPhrases: [(pattern: String, label: String)] = [
+                ("CORRIDA ACEITA", "Corrida aceita"),
+                ("VIAGEM ACEITA", "Viagem aceita"),
+                ("INICIAR VIAGEM", "Iniciar viagem"),
+                ("INICIAR CORRIDA", "Iniciar corrida"),
+                ("INICIAR UBER", "Iniciar Uber"),
+                ("DESLIZE PARA INICIAR", "Deslize para iniciar"),
+                ("DESLIZE PARA EMBARCAR", "Deslize para embarcar"),
+                ("DESLIZE PARA CHEGAR", "Deslize para chegar"),
+                ("DESLIZE PARA BUSCAR", "Deslize para buscar"),
+                ("IR PARA O EMBARQUE", "Ir para o embarque"),
+                ("A CAMINHO DO EMBARQUE", "A caminho do embarque"),
+                ("LOCAL DE EMBARQUE", "Local de embarque"),
+                ("PONTO DE EMBARQUE", "Ponto de embarque"),
+                ("EMBARQUE DE ", "Embarque de passageiro"),
+                ("EMBARCAR PASSAGEIRO", "Embarcar passageiro"),
+                ("A CAMINHO D", "A caminho do passageiro"),
+                ("CHEGUEI AO LOCAL", "Cheguei ao local"),
+                ("CHEGUEI NO LOCAL", "Cheguei no local"),
+                ("CHEGUEI", "Botão Cheguei"),
+                ("VOCE CHEGOU", "Você chegou"),
+                ("AGUARDANDO PASSAGEIRO", "Aguardando passageiro"),
+                ("BUSCAR PASSAGEIRO", "Buscar passageiro"),
+                ("BUSCANDO PASSAGEIRO", "Buscando passageiro"),
+                ("PEGAR PASSAGEIRO", "Pegar passageiro"),
+                ("INDO BUSCAR", "Indo buscar"),
+                ("INDO ATE", "Indo até passageiro"),
+                ("ENCONTRAR COM", "Encontrar com passageiro"),
+                ("ENCONTRO COM", "Encontro com passageiro"),
+                ("FALAR COM PASSAGEIRO", "Falar com passageiro"),
+                ("NOTIFICAR PASSAGEIRO", "Notificar passageiro"),
+                ("LIGAR PARA PASSAGEIRO", "Ligar para passageiro"),
+                ("CONECTANDO AO PASSAGEIRO", "Conectando ao passageiro"),
+                ("CANCELAR VIAGEM", "Cancelar viagem"),
+                ("CANCELAR CORRIDA", "Cancelar corrida")
+            ]
+
+            let ambiguousPatterns: Set<String> = [
+                "CHEGUEI", "VOCE CHEGOU", "ENCONTRAR COM", "ENCONTRO COM", "INDO ATE", "INDO BUSCAR"
+            ]
+
+            for item in pickupStrongPhrases where normalizedUpper.contains(item.pattern) {
+                let ambiguous = ambiguousPatterns.contains(item.pattern)
+                if ambiguous && !driverContext { continue }
+                matchedReason = item.label
+                confidenceWeight = ambiguous ? 1 : 2
+                break
+            }
+
+            // Sinais de navegação ativa (somente com tela 100% limpa de card e contexto de app de corrida)
+            if matchedReason == nil && remnants == .none && driverContext {
                 let navPhrases: [(pattern: String, label: String)] = [
-                    ("EMBARQUE", "Tela de embarque"),
                     ("A CAMINHO", "A caminho"),
                     ("NAVEGAR", "Botão Navegar ativo"),
                     ("CHEGADA ", "Barra de chegada (ETA)"),
@@ -850,7 +891,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 }
             }
 
-            // SINAL C: o endereço de embarque da oferta continua na tela de navegação, sem o preço R$
+            // SINAL C: endereço de embarque da oferta presente na tela de navegação, sem preço R$
             if matchedReason == nil && remnants == .none && elapsed >= 0.8 {
                 for candidate in sessionPoolForDecision where pickupMatches(candidate, in: normalizedUpper) {
                     matchedReason = "Rota p/ endereço de embarque (\(candidate.pickupStreet))"
@@ -859,7 +900,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 }
             }
 
-            // SINAL D: barra única de tempo/distância até o passageiro, sem preço R$
+            // SINAL D: barra única de tempo/distância até o embarque, sem preço R$
             if matchedReason == nil && remnants == .none && driverContext && elapsed >= 0.8, let pendingOffer = activeOfferPayload {
                 let (_, _, totalKm, _, _, totalMin, stepCount) = extractStructuredSteps(from: allScreenText)
                 if stepCount == 1 && totalKm > 0 && totalMin > 0 && totalMin <= max(pendingOffer.pickupMinutes + 6, 15) {
@@ -867,39 +908,17 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                     confidenceWeight = 1
                 }
             }
-        } else if matchedReason == nil && hasBaseline && remnants == .none && elapsed >= 1.2 {
-            // TELA BASE COM CORRIDA EM ANDAMENTO (ou outra tela do app): o painel precisa ter MUDADO de verdade
-            let baselineWords = Set(Self.wordTokens(baseline))
-            let novel = novelPanelLines(panelLines(from: cardLines), baselineWords: baselineWords)
-            let novelCount = novel.count
 
-            var pickupHitInNovel = false
-            for candidate in sessionPoolForDecision {
-                for keyword in candidate.pickupKeywords where novel.contains(where: { $0.contains(keyword) }) {
-                    pickupHitInNovel = true
-                }
-            }
-
-            if novelCount >= 4 || (novelCount >= 2 && pickupHitInNovel) {
-                novelPanelStreak += 1
-                if novelPanelStreak >= 4 {
-                    matchedReason = "Painel da corrida mudou (\(novelCount) linhas novas)"
-                    confidenceWeight = 2
-                }
-            } else {
-                novelPanelStreak = 0
-                if novelCount >= 1 {
-                    sawAmbiguousChange = true
-                } else if sessionPoolForDecision.contains(where: { pickupMatches($0, in: normalizedUpper) && !pickupMatches($0, in: baseline) }) {
-                    sawAmbiguousChange = true
-                }
+            // Se finalizou a Corrida 1 e está numa tela do app que NÃO é ociosa (mas ainda não bateu nenhum sinal),
+            // marca como ambíguo para poder perguntar ao motorista se estourar os 25s
+            if matchedReason == nil && didFinishPreviousTripAfterOffer && driverContext {
+                sawAmbiguousChange = true
             }
         }
 
         guard let reason = matchedReason else { return }
 
         idleHitCount = 0
-        // Confirmações precisam ser próximas no tempo (um sinal solto aos 5s + outro aos 20s não podem somar)
         if (now - lastAcceptedHitTime) > 2.5 {
             acceptedHitCount = 0
         }
@@ -912,7 +931,6 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
 
         guard acceptedHitCount >= 2 else { return }
 
-        // SELEÇÃO INTELIGENTE DO POOL (Lista de Solicitações): descobre QUAL corrida foi aceita
         let (bestCandidate, matchDetail, hasDirectScreenMatch) = selectBestMatchingCandidate(
             from: sessionPoolForDecision,
             normalizedScreen: normalizedUpper,
@@ -920,7 +938,6 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             now: now
         )
 
-        // Lista com 2+ corridas e GPS ainda dando zoom (< 3.2s) sem mostrar rua/tempo da corrida escolhida: aguarda mais quadros
         if sessionPoolForDecision.count >= 2 && !hasDirectScreenMatch && elapsed < 3.2 {
             return
         }
@@ -932,6 +949,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         acceptedHitCount = 0
         novelPanelStreak = 0
         sawAmbiguousChange = false
+        didFinishPreviousTripAfterOffer = false
+        finishedPreviousTripTime = 0
+        wasInActiveTripWhenOfferArrived = false
         isDriverCurrentlyOnTrip = true
         preOfferScreenSnapshot = normalizedUpper
         preOfferPanelLines = panelLines(from: cardLines)
@@ -1112,7 +1132,12 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         }
 
         if normalizedUpper.contains("ACEITAR POR R$") ||
-           normalizedUpper.contains("SOLICITACOES") ||
+           normalizedUpper.contains("SOLICITACO") ||
+           normalizedUpper.contains("ESCOLHA UMA") ||
+           normalizedUpper.contains("KM ATE O EMBARQUE") ||
+           normalizedUpper.contains("FAZER NOVA OFERTA") ||
+           normalizedUpper.contains("ISSO E TUDO POR ENQUANTO") ||
+           normalizedUpper.contains("NOVA(S) CORRIDA(S)") ||
            normalizedUpper.contains("MAIS >") {
             return .hard
         }
@@ -1151,6 +1176,44 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         return .none
     }
 
+    /// Detecta a tela de Lista de Solicitações da 99 (mesmo quando o PiP cobre parte da palavra "Solicitações").
+    private func isSolicitacoesListScreen(_ normalizedUpper: String) -> Bool {
+        return normalizedUpper.contains("ESCOLHA UMA") ||
+               normalizedUpper.contains("KM ATE O EMBARQUE") ||
+               normalizedUpper.contains("AINDA BUSCANDO") ||
+               normalizedUpper.contains("MAPA DE CHAMADAS") ||
+               normalizedUpper.contains("ISSO E TUDO POR ENQUANTO") ||
+               normalizedUpper.contains("FAZER NOVA OFERTA") ||
+               normalizedUpper.contains("NOVA(S) CORRIDA(S)") ||
+               normalizedUpper.contains("SOLICITACO")
+    }
+
+    /// Detecta telas de desembarque / finalização / pagamento / avaliação da corrida atual.
+    /// Jamais podem ser confundidas com aceite de uma nova corrida!
+    private func isDropoffOrFinishingScreen(_ normalizedUpper: String) -> Bool {
+        return normalizedUpper.contains("FINALIZAR CORRIDA") ||
+               normalizedUpper.contains("FINALIZAR VIAGEM") ||
+               normalizedUpper.contains("DESLIZE PARA FINALIZAR") ||
+               normalizedUpper.contains("DESLIZE PARA ENCERRAR") ||
+               normalizedUpper.contains("DESLIZE PARA CONCLUIR") ||
+               normalizedUpper.contains("CONCLUIR VIAGEM") ||
+               normalizedUpper.contains("CONCLUIR CORRIDA") ||
+               normalizedUpper.contains("ENCERRAR CORRIDA") ||
+               normalizedUpper.contains("ENCERRAR VIAGEM") ||
+               normalizedUpper.contains("CHEGUEI AO DESTINO") ||
+               normalizedUpper.contains("CHEGOU AO DESTINO") ||
+               normalizedUpper.contains("DESEMBARQUE") ||
+               normalizedUpper.contains("RECEBER DINHEIRO") ||
+               normalizedUpper.contains("VALOR A COBRAR") ||
+               normalizedUpper.contains("CONFIRMAR PAGAMENTO") ||
+               normalizedUpper.contains("AVALIE O PASSAGEIRO") ||
+               normalizedUpper.contains("AVALIAR PASSAGEIRO") ||
+               normalizedUpper.contains("COMO FOI A VIAGEM") ||
+               normalizedUpper.contains("COMO FOI A CORRIDA") ||
+               normalizedUpper.contains("RESUMO DA CORRIDA") ||
+               normalizedUpper.contains("RESUMO DA VIAGEM")
+    }
+
     /// Indícios FORTES de que o motorista está em uma corrida em andamento (usado para detectar "corrida encaixada").
     /// Sinais genéricos de mapa (km/h, navegar, chegada...) ficaram de fora de propósito: aparecem também com o motorista livre.
     private func hasActiveTripOrNavigationIndicators(_ normalizedUpper: String) -> Bool {
@@ -1167,7 +1230,8 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                normalizedUpper.contains("FINALIZAR VIAGEM") ||
                normalizedUpper.contains("VIRE A DIREITA") ||
                normalizedUpper.contains("VIRE A ESQUERDA") ||
-               normalizedUpper.contains("SIGA EM FRENTE")
+               normalizedUpper.contains("SIGA EM FRENTE") ||
+               normalizedUpper.contains("SIGA PELA")
     }
 
     private func isIdleRadarScreen(upper: String, normalizedUpper: String, cleanLines: [String]) -> Bool {
@@ -1177,7 +1241,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
            normalizedUpper.contains("BUSCANDO VIAGENS") ||
            normalizedUpper.contains("BUSCANDO CORRIDAS") ||
            normalizedUpper.contains("PROCURANDO SOLICITA") ||
-           normalizedUpper.contains("SOLICITACOES") ||
+           normalizedUpper.contains("AINDA BUSCANDO") ||
+           normalizedUpper.contains("MAPA DE CHAMADAS") ||
+           normalizedUpper.contains("APROVEITE 100% DE GANHOS") ||
            normalizedUpper.contains("FICAR ONLINE") ||
            normalizedUpper.contains("TOQUE PARA FICAR ONLINE") ||
            normalizedUpper.contains("VOCE ESTA OFFLINE") {
@@ -1186,7 +1252,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
 
         for line in cleanLines {
             let norm = Self.stripDiacritics(line.uppercased())
-            if norm == "BUSCANDO" || norm == "BUSCANDO..." || norm == "SOLICITACOES" {
+            if norm == "BUSCANDO" || norm == "BUSCANDO..." {
                 return true
             }
         }
