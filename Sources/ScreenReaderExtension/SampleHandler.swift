@@ -1386,6 +1386,18 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     private func isSelfOverlayLine(_ line: String) -> Bool {
         let upper = Self.stripDiacritics(line.uppercased())
         return upper.contains("PROFIT ATIVO") ||
+               upper.contains("PROFIT •") ||
+               upper.contains("PROFIT PARADO") ||
+               upper.contains("TOQUE EM INICIAR LEITOR") ||
+               upper.contains("TURNO •") ||
+               ((upper.contains("R$") || upper.contains("RS")) && upper.contains("LIVRE")) ||
+               ((upper.contains("R$") || upper.contains("RS")) && upper.contains("/H")) ||
+               upper.contains("99 • ACEITAR") ||
+               upper.contains("99 • ATENCAO") ||
+               upper.contains("99 • RECUSAR") ||
+               upper.contains("UBER • ACEITAR") ||
+               upper.contains("UBER • ATENCAO") ||
+               upper.contains("UBER • RECUSAR") ||
                upper.contains("UBER & 99 PROFIT") ||
                upper.contains("UBERPROFIT") ||
                upper.contains("MONITORANDO OFERTAS") ||

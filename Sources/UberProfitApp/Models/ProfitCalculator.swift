@@ -80,6 +80,45 @@ public enum VisualAlertMode: String, CaseIterable, Sendable {
     }
 }
 
+/// Formato e tamanho da janela flutuante Picture-in-Picture (PiP)
+public enum PiPLayoutStyle: String, CaseIterable, Sendable {
+    case autoCompact = "AUTO_COMPACT"
+    case slim = "SLIM"
+    case miniCorner = "MINI_CORNER"
+    case classic = "CLASSIC"
+
+    public var title: String {
+        switch self {
+        case .autoCompact: return "Auto-Compacto (Recomendado)"
+        case .slim: return "Faixa Fina (Sempre baixa)"
+        case .miniCorner: return "Mini Canto (Estreito)"
+        case .classic: return "Cartão Clássico"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .autoCompact: return "Auto-Compacto"
+        case .slim: return "Faixa Fina"
+        case .miniCorner: return "Mini Canto"
+        case .classic: return "Clássico"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .autoCompact:
+            return "Fica bem fina enquanto você dirige e expande só nos segundos da oferta."
+        case .slim:
+            return "Mantém altura reduzida o tempo todo para não cobrir abas e botões."
+        case .miniCorner:
+            return "Quadradinho estreito para encaixar no canto vazio do mapa."
+        case .classic:
+            return "Cartão tradicional grande com todas as informações."
+        }
+    }
+}
+
 /// Estilo de fala do alerta de voz
 public enum VoiceSpeechStyle: String, CaseIterable, Sendable {
     case full = "FULL"

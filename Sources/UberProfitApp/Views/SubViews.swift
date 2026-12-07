@@ -177,6 +177,17 @@ public struct SettingsHomeView: View {
                     }
                 }
 
+                if config.visualAlertMode != .notificationOnly {
+                    Picker("Formato da janela PiP", selection: $config.pipLayoutStyleRaw) {
+                        ForEach(PiPLayoutStyle.allCases, id: \.rawValue) { style in
+                            Text(style.title).tag(style.rawValue)
+                        }
+                    }
+                    .onChange(of: config.pipLayoutStyleRaw) { _ in
+                        viewModel.pipManager.setLayoutStyle(config.pipLayoutStyle)
+                    }
+                }
+
                 Picker("Valor em destaque", selection: $config.primaryMetricDisplayRaw) {
                     ForEach(PrimaryMetricDisplay.allCases, id: \.rawValue) { mode in
                         Text(mode.title).tag(mode.rawValue)
@@ -208,6 +219,10 @@ public struct SettingsHomeView: View {
                 }
             } header: {
                 Text("Alertas e Voz")
+            } footer: {
+                if config.visualAlertMode != .notificationOnly {
+                    Text("\(config.pipLayoutStyle.summary) Dica: faça pinça com 2 dedos no PiP para diminuir o tamanho, ou arraste-o para a borda lateral da tela para escondê-lo em uma setinha sem desligar o leitor.")
+                }
             }
 
             // 7. Testes Rápidos

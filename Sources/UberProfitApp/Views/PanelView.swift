@@ -132,6 +132,8 @@ public struct PanelView: View {
 
     private var liveCard: some View {
         ZStack {
+            Color(red: 0.07, green: 0.08, blue: 0.11)
+
             PiPLayerContainerView(displayLayer: pipManager.displayLayer)
                 .opacity(config.visualAlertMode == .notificationOnly ? 0.01 : 1.0)
 
@@ -139,7 +141,7 @@ public struct PanelView: View {
                 nativePreviewCard
             }
         }
-        .frame(height: 160)
+        .frame(height: 150)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -268,7 +270,7 @@ public struct PanelView: View {
                 secondaryButtonLabel(
                     icon: pipManager.isPiPActive ? "pip.exit" : "pip.enter",
                     title: pipManager.isPiPActive ? "PiP ativo" : "Abrir PiP",
-                    subtitle: pipManager.isPiPActive ? "Toque para fechar" : "Janela flutuante",
+                    subtitle: pipManager.isPiPActive ? "Toque para fechar" : config.pipLayoutStyle.shortTitle,
                     tint: pipManager.isPiPActive ? Theme.caution : Theme.accent
                 )
             }

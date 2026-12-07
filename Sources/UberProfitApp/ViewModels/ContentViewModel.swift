@@ -62,7 +62,18 @@ public final class ContentViewModel: ObservableObject {
 
         udpListener.objectWillChange
             .sink { [weak self] _ in
-                Task { @MainActor in self?.objectWillChange.send() }
+                Task { @MainActor in
+                    self?.objectWillChange.send()
+                    self?.syncPiPShiftSummary()
+                }
+            }
+            .store(in: &cancellables)
+
+        config.objectWillChange
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.syncPiPShiftSummary()
+                }
             }
             .store(in: &cancellables)
 
@@ -85,6 +96,17 @@ public final class ContentViewModel: ObservableObject {
             .store(in: &cancellables)
 
         checkAndResetDailyTurn()
+        pipManager.setLayoutStyle(config.pipLayoutStyle)
+        syncPiPShiftSummary()
+    }
+
+    public func syncPiPShiftSummary() {
+        let m = currentShiftMetrics
+        pipManager.updateShiftSummary(
+            rideCount: m.rideCount,
+            netProfitBRL: m.netBRL,
+            readerActive: udpListener.broadcastActive
+        )
     }
 
     private func checkAndResetDailyTurn() {
@@ -150,7 +172,9 @@ public final class ContentViewModel: ObservableObject {
 
         keepAlive.start()
         notificationManager.requestAuthorizationIfNeeded()
+        pipManager.setLayoutStyle(config.pipLayoutStyle)
         pipManager.setAutoStartEnabled(config.visualAlertMode != .notificationOnly)
+        syncPiPShiftSummary()
 
         voiceManager.onSpeechFinished = { [weak self] in
             Task { @MainActor in
@@ -366,6 +390,7 @@ public final class ContentViewModel: ObservableObject {
         guard !acceptedRides.contains(where: { $0.isSameOffer(as: ride) }) else { return false }
         acceptedRides.append(ride)
         persistence.saveAcceptedRides(acceptedRides)
+        syncPiPShiftSummary()
         // Confirmação visual/banner só no registro AUTOMÁTICO. Registro manual (ex.: pelo Histórico) não pode
         // limpar a oferta ao vivo nem piscar o PiP com uma corrida antiga.
         if showFeedback {
@@ -383,6 +408,7 @@ public final class ContentViewModel: ObservableObject {
     public func removeAcceptedRide(_ ride: RideAnalysis) {
         acceptedRides.removeAll(where: { $0.id == ride.id || $0.isSameOffer(as: ride) })
         persistence.saveAcceptedRides(acceptedRides)
+        syncPiPShiftSummary()
         addLog("Corrida removida dos ganhos: [\(ride.offer.appSource)] \(Fmt.brl(ride.offer.fareBRL))", kind: .system)
     }
 
@@ -399,6 +425,7 @@ public final class ContentViewModel: ObservableObject {
     public func finishTurn(reason: String = "Manual") {
         guard !acceptedRides.isEmpty else {
             config.extraDailyExpenseBRL = 0.0
+            syncPiPShiftSummary()
             return
         }
         let metrics = currentShiftMetrics
@@ -408,6 +435,7 @@ public final class ContentViewModel: ObservableObject {
         acceptedRides.removeAll()
         config.extraDailyExpenseBRL = 0.0
         persistence.saveAcceptedRides(acceptedRides)
+        syncPiPShiftSummary()
     }
 
     /// Descarta o turno atual sem salvar no extrato.
@@ -415,6 +443,7 @@ public final class ContentViewModel: ObservableObject {
         acceptedRides.removeAll()
         config.extraDailyExpenseBRL = 0.0
         persistence.saveAcceptedRides(acceptedRides)
+        syncPiPShiftSummary()
         addLog("Turno atual descartado sem arquivar.", kind: .system)
     }
 
