@@ -104,11 +104,11 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
 
     // MARK: - Regex Pré-Compiladas (Uber Driver + 99 Motorista)
     private static let priceRegex = try! NSRegularExpression(
-        pattern: #"(?<!\+)(?:R\s*\$|RS)\s*(\d{1,3}(?:[.,]\d{2}))(?!\s*/)"#,
+        pattern: #"(?<!\+)(?:R\s*\$|RS|R5|\$)\s*(\d{1,3}(?:[.,]\s*\d{2}))(?!\s*/)"#,
         options: [.caseInsensitive]
     )
     private static let acceptButtonPriceRegex = try! NSRegularExpression(
-        pattern: #"Aceitar\s+por\s+(?:R\s*\$|RS)\s*(\d{1,3}(?:[.,]\d{2}))"#,
+        pattern: #"Aceitar\s+por\s+(?:R\s*\$|RS|R5|\$)\s*(\d{1,3}(?:[.,]\s*\d{2}))"#,
         options: [.caseInsensitive]
     )
     // Formato Uber e 99 Pop tradicional: "3 min (0.8 km)" ou "8 min (3,2 km)"
@@ -116,9 +116,15 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         pattern: #"(?:(\d{1,2})\s*h(?:oras?)?\s*)?(\d{1,3})\s*min(?:utos?)?\s*[\(\[\{]\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(km|m)\s*[\)\]\}]"#,
         options: [.caseInsensitive]
     )
-    // Formato 99 Lista de Solicitações / Radar: "(3 min 1 km)" ou "(7 min 2,8 km)"
+    // Formato 99 Lista de Solicitações / Radar: "(3 min 1 km)" ou "(7 min 2,8 km)" (tolera colchetes/separador do OCR)
     private static let stepInsideParenRegex = try! NSRegularExpression(
-        pattern: #"\(\s*(?:(\d{1,2})\s*h(?:oras?)?\s*)?(\d{1,3})\s*min(?:utos?)?\s+(\d{1,3}(?:[.,]\d{1,2})?)\s*(km|m)\s*\)"#,
+        pattern: #"[\(\[\{]\s*(?:(\d{1,2})\s*h(?:oras?)?\s*)?(\d{1,3})\s*min(?:utos?)?\s*[,·•\-]?\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(km|m)\s*[\)\]\}]"#,
+        options: [.caseInsensitive]
+    )
+    // Fallback tolerante quando o OCR omite o fechamento de parêntese (ex.: "6 min 1,1 km" ou "3 min [1,2 km]")
+    // Não inclui •/·/- de propósito para nunca somar a linha de resumo da Uber com os passos individuais!
+    private static let stepLooseRegex = try! NSRegularExpression(
+        pattern: #"(?:(\d{1,2})\s*h(?:oras?)?\s*)?(\d{1,3})\s*min(?:utos?)?\s*(?:\x28|\[|\s)\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*(km|m)\b"#,
         options: [.caseInsensitive]
     )
     // Linha de resumo da Uber ou barra de navegação pós-aceite: "15 min • 5.4 km"
@@ -149,7 +155,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
 
     // MARK: - Ciclo de Vida do ReplayKit
     public override func broadcastStarted(withSetupInfo setupInfo: [String : NSObject]?) {
-        setupUDPConnection()
+        processingQueue.async { [weak self] in
+            self?.setupUDPConnectionOnQueue()
+        }
         sendPingStatus(status: "BROADCAST_STARTED")
     }
 
@@ -158,14 +166,18 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     }
 
     public override func broadcastResumed() {
-        setupUDPConnection()
+        processingQueue.async { [weak self] in
+            self?.setupUDPConnectionOnQueue()
+        }
         sendPingStatus(status: "BROADCAST_RESUMED")
     }
 
     public override func broadcastFinished() {
         sendPingStatus(status: "BROADCAST_FINISHED")
-        udpConnection?.cancel()
-        udpConnection = nil
+        processingQueue.async { [weak self] in
+            self?.udpConnection?.cancel()
+            self?.udpConnection = nil
+        }
     }
 
     public override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -213,6 +225,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     ) {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = level
+        request.recognitionLanguages = ["pt-BR", "en-US"]
         request.usesLanguageCorrection = false
         request.minimumTextHeight = 0.010
         request.regionOfInterest = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 0.95)
@@ -247,12 +260,33 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         // TRAVA IMEDIATA: Se apareceu "Esta corrida foi aceita por outro motorista" ou indisponível/expirada!
         if isOfferTakenByAnotherDriverOrUnavailable(normalizedAll) {
             acceptedHitCount = 0
-            // Remove do pool o último card que estava em foco pois outro motorista pegou
-            if let activeHash = activeOfferPayload.map({ computeOfferHash(fare: $0.fareBRL, totalKm: $0.totalDistanceKm, totalMin: $0.totalMinutes) }) {
+            if !isSolicitacoesListScreen(normalizedAll) {
+                // Card único modal: limpa o pool por completo para não sobrar resíduo
+                candidatePool.removeAll()
+            } else if let activeHash = activeOfferPayload.map({ computeOfferHash(fare: $0.fareBRL, totalKm: $0.totalDistanceKm, totalMin: $0.totalMinutes) }) {
                 candidatePool.removeAll { $0.hash == activeHash }
             }
             // Só avisa UMA vez (antes repetia a cada quadro enquanto o aviso estava na tela)
             if candidatePool.isEmpty && !didSendAcceptedForLastOffer {
+                didSendAcceptedForLastOffer = true
+                didSendClearCard = true
+                sendPingStatus(status: "RIDE_DECLINED")
+            }
+            return
+        }
+
+        // TRAVA DE CANCELAMENTO: Se o passageiro ou motorista cancelou a corrida, volta imediatamente ao estado livre!
+        if isTripCancelledScreen(normalizedAll) {
+            acceptedHitCount = 0
+            idleHitCount = 0
+            isDriverCurrentlyOnTrip = false
+            wasInActiveTripWhenOfferArrived = false
+            didFinishPreviousTripAfterOffer = false
+            finishedPreviousTripTime = 0
+            preOfferScreenSnapshot = ""
+            preOfferPanelLines = []
+            if !didSendAcceptedForLastOffer {
+                candidatePool.removeAll()
                 didSendAcceptedForLastOffer = true
                 didSendClearCard = true
                 sendPingStatus(status: "RIDE_DECLINED")
@@ -324,6 +358,12 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
 
         let isNewOfferSession = didSendAcceptedForLastOffer || (lastValidOfferSeenTime > 0 && (timestamp - lastValidOfferSeenTime) > 5.0)
         if isNewOfferSession {
+            // Se a Corrida 1 já tinha sido finalizada e abriu uma oferta nova sem barra de navegação ativa, estamos LIVRES!
+            if didFinishPreviousTripAfterOffer && !hasTopNavWhileCardOpen {
+                isDriverCurrentlyOnTrip = false
+                preOfferScreenSnapshot = ""
+                preOfferPanelLines = []
+            }
             // Nova oferta começando: limpa candidatos antigos e define com precisão se já estamos em corrida
             candidatePool.removeAll()
             wasInActiveTripWhenOfferArrived = isDriverCurrentlyOnTrip || hasTopNavWhileCardOpen
@@ -509,7 +549,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         guard let match = matches.first,
               match.numberOfRanges > 1,
               let range = Range(match.range(at: 1), in: line.text) else { return nil }
-        let rawValue = line.text[range].replacingOccurrences(of: ",", with: ".")
+        let rawValue = line.text[range]
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ",", with: ".")
         guard let value = Double(rawValue), value >= 4.5, value <= 950.0 else { return nil }
         return value
     }
@@ -644,7 +686,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 // Tela de Solicitações / Lista / Card nunca marca o motorista como "em corrida"
                 return
             } else if !isOtherNonDriverApp(normalizedUpper) &&
-                        (hasActiveTripOrNavigationIndicators(normalizedUpper) || isDropoff) {
+                        (isDropoff ||
+                         hasStrongTripOnlyIndicators(normalizedUpper) ||
+                         (hasDriverContext(normalizedUpper) && hasActiveTripOrNavigationIndicators(normalizedUpper))) {
                 isDriverCurrentlyOnTrip = true
                 preOfferScreenSnapshot = normalizedUpper
                 preOfferPanelLines = panelLines(from: cardLines)
@@ -692,15 +736,16 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             sendTextStatus(status: "SCREEN_SNAPSHOT", text: "\(modeTag) " + String(flat.prefix(360)))
         }
 
-        // 1. Motorista saiu para outro app (WhatsApp, Instagram, YouTube, Tela de Início...):
+        // 1. Motorista saiu para outro app (WhatsApp, Instagram, Waze, Google Maps, YouTube, Tela de Início...):
         //    No modo livre encerra a oferta pendente para não registrar sozinho; em corrida encaixada apenas pausa sem concluir.
         let otherApp = isOtherNonDriverApp(normalizedUpper)
+        let tripUIContext = hasDriverContext(normalizedUpper) || hasMapOrTripUIContext(normalizedUpper)
         let hasDriverEvidence = !otherApp && (
             remnants != .none ||
             isIdle ||
             isListUI ||
             isDropoff ||
-            hasDriverContext(normalizedUpper) ||
+            tripUIContext ||
             hasActiveTripOrNavigationIndicators(normalizedUpper) ||
             sessionPoolForDecision.contains(where: { pickupMatches($0, in: normalizedUpper) })
         )
@@ -767,7 +812,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         // 6. Sinais de aceite
         let baseline = preOfferScreenSnapshot
         let hasBaseline = !baseline.isEmpty
-        let driverContext = hasDriverContext(normalizedUpper)
+        let driverContext = tripUIContext
 
         var matchedReason: String? = nil
         var confidenceWeight: Int = 0
@@ -991,8 +1036,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             var score = 0
             var matchedTags: [String] = []
 
-            // 1. Rua / endereço de embarque presente na tela de navegação
-            if candidate.pickupStreet.count >= 6 && normalizedScreen.contains(candidate.pickupStreet) {
+            // 1. Rua / endereço de embarque presente na tela de navegação (tolera "Av." vs "Avenida")
+            let coreStreet = Self.stripStreetTypePrefix(candidate.pickupStreet)
+            if candidate.pickupStreet.count >= 6 && (normalizedScreen.contains(candidate.pickupStreet) || (coreStreet.count >= 6 && normalizedScreen.contains(coreStreet))) {
                 score += 120
                 matchedTags.append("rua \(candidate.pickupStreet)")
                 anyDirectMatch = true
@@ -1061,10 +1107,23 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         return (bestCandidate, bestDetail, anyDirectMatch)
     }
 
-    /// A tela atual cita o endereço de embarque desta corrida? (rua completa ou pelo menos 2 palavras-chave do endereço)
+    /// Remove prefixos genéricos ("AVENIDA ", "AV. ", "RUA ", "R. ", "TRAVESSA ", etc.) para que
+    /// "Avenida Chico Mendes" no card bata com "Av. Chico Mendes" na barra de GPS da 99/Uber!
+    private static func stripStreetTypePrefix(_ normalizedStreet: String) -> String {
+        let prefixes = ["AVENIDA ", "AV. ", "AV ", "RUA ", "R. ", "TRAVESSA ", "TV. ", "PASSAGEM ", "RODOVIA ", "ROD. ", "ESTRADA ", "ALAMEDA ", "PRACA "]
+        for p in prefixes where normalizedStreet.hasPrefix(p) {
+            let trimmed = String(normalizedStreet.dropFirst(p.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 5 { return trimmed }
+        }
+        return normalizedStreet
+    }
+
+    /// A tela atual cita o endereço de embarque desta corrida? (rua completa, núcleo sem Av./Rua, ou >= 2 palavras-chave)
     private func pickupMatches(_ candidate: TrackedOfferCandidate, in normalizedScreen: String) -> Bool {
-        if candidate.pickupStreet.count >= 6 && normalizedScreen.contains(candidate.pickupStreet) {
-            return true
+        if candidate.pickupStreet.count >= 6 {
+            if normalizedScreen.contains(candidate.pickupStreet) { return true }
+            let core = Self.stripStreetTypePrefix(candidate.pickupStreet)
+            if core.count >= 6 && normalizedScreen.contains(core) { return true }
         }
         let hits = candidate.pickupKeywords.filter { normalizedScreen.contains($0) }.count
         return hits >= 2
@@ -1214,20 +1273,38 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                normalizedUpper.contains("RESUMO DA VIAGEM")
     }
 
-    /// Indícios FORTES de que o motorista está em uma corrida em andamento (usado para detectar "corrida encaixada").
-    /// Sinais genéricos de mapa (km/h, navegar, chegada...) ficaram de fora de propósito: aparecem também com o motorista livre.
-    private func hasActiveTripOrNavigationIndicators(_ normalizedUpper: String) -> Bool {
-        return normalizedUpper.contains("CHEGUEI") ||
-               normalizedUpper.contains("DESLIZE PARA") ||
-               normalizedUpper.contains("INICIAR CORRIDA") ||
+    /// Detecta avisos de corrida cancelada pelo passageiro ou pelo motorista
+    private func isTripCancelledScreen(_ normalizedUpper: String) -> Bool {
+        return normalizedUpper.contains("CORRIDA CANCELADA") ||
+               normalizedUpper.contains("VIAGEM CANCELADA") ||
+               normalizedUpper.contains("PASSAGEIRO CANCELOU") ||
+               normalizedUpper.contains("FOI CANCELADA") ||
+               normalizedUpper.contains("CANCELADA PELO PASSAGEIRO") ||
+               normalizedUpper.contains("CANCELADA PELO MOTORISTA")
+    }
+
+    /// Sinais exclusivos de corrida em andamento na 99/Uber (nunca aparecem no Waze/Google Maps)
+    private func hasStrongTripOnlyIndicators(_ normalizedUpper: String) -> Bool {
+        return normalizedUpper.contains("INICIAR CORRIDA") ||
                normalizedUpper.contains("INICIAR VIAGEM") ||
                normalizedUpper.contains("A CAMINHO D") ||
                normalizedUpper.contains("EMBARQUE DE ") ||
-               normalizedUpper.contains("ENCONTRO COM") ||
                normalizedUpper.contains("CANCELAR CORRIDA") ||
                normalizedUpper.contains("CANCELAR VIAGEM") ||
                normalizedUpper.contains("FINALIZAR CORRIDA") ||
                normalizedUpper.contains("FINALIZAR VIAGEM") ||
+               normalizedUpper.contains("AGUARDANDO PASSAGEIRO") ||
+               normalizedUpper.contains("DESLIZE PARA FINALIZAR") ||
+               normalizedUpper.contains("DESLIZE PARA INICIAR")
+    }
+
+    /// Indícios FORTES de que o motorista está em uma corrida em andamento (usado para detectar "corrida encaixada").
+    /// Sinais genéricos de mapa (km/h, navegar, chegada...) ficaram de fora de propósito: aparecem também com o motorista livre.
+    private func hasActiveTripOrNavigationIndicators(_ normalizedUpper: String) -> Bool {
+        return hasStrongTripOnlyIndicators(normalizedUpper) ||
+               normalizedUpper.contains("CHEGUEI") ||
+               normalizedUpper.contains("DESLIZE PARA") ||
+               normalizedUpper.contains("ENCONTRO COM") ||
                normalizedUpper.contains("VIRE A DIREITA") ||
                normalizedUpper.contains("VIRE A ESQUERDA") ||
                normalizedUpper.contains("SIGA EM FRENTE") ||
@@ -1281,7 +1358,24 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                normalizedUpper.contains("TIKTOK") ||
                normalizedUpper.contains("FACEBOOK") ||
                normalizedUpper.contains("SPOTIFY") ||
-               normalizedUpper.contains("SAFARI")
+               normalizedUpper.contains("SAFARI") ||
+               normalizedUpper.contains("WAZE") ||
+               normalizedUpper.contains("GOOGLE MAPS") ||
+               normalizedUpper.contains("ROTAS ALTERNATIVAS") ||
+               normalizedUpper.contains("EVITAR PEDAGIOS") ||
+               normalizedUpper.contains("ALERTA DE POLICIA") ||
+               normalizedUpper.contains("BUSCAR NO MAPS") ||
+               normalizedUpper.contains("DESLIZE PARA CIMA PARA DESBLOQUEAR") ||
+               normalizedUpper.contains("CENTRAL DE CONTROLE") ||
+               normalizedUpper.contains("NUBANK") ||
+               normalizedUpper.contains("MERCADO PAGO") ||
+               normalizedUpper.contains("BRADESCO") ||
+               normalizedUpper.contains("SANTANDER") ||
+               normalizedUpper.contains("PICPAY") ||
+               normalizedUpper.contains("IFOOD") ||
+               normalizedUpper.contains("NETFLIX") ||
+               normalizedUpper.contains("GMAIL") ||
+               normalizedUpper.contains("APP STORE")
     }
 
     /// A tela cita palavras próprias de app de corrida (Uber/99). Telas de chat, redes sociais, Maps etc. normalmente não têm.
@@ -1294,6 +1388,25 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                normalizedUpper.contains("VIAGEM") ||
                normalizedUpper.contains("MOTORISTA") ||
                normalizedUpper.contains("EMBARQUE")
+    }
+
+    /// Na 99 Motorista, a tela de deslocamento até o passageiro muitas vezes não imprime "99" nem "Corrida" — mostra
+    /// o endereço da rua + botões de mapa/contato ("Ir", "Navegar", "Ligar", "Chat", "min", "km").
+    /// Como `isOtherNonDriverApp` já bloqueia WhatsApp/Instagram/Waze/Maps, isso garante que o aceite da 99 não falhe.
+    private func hasMapOrTripUIContext(_ normalizedUpper: String) -> Bool {
+        let hasStreetOrRoute = normalizedUpper.contains("AVENIDA ") ||
+                               normalizedUpper.contains("AV. ") ||
+                               normalizedUpper.contains("RUA ") ||
+                               normalizedUpper.contains("TRAVESSA ") ||
+                               normalizedUpper.contains("RODOVIA ") ||
+                               normalizedUpper.contains("ALAMEDA ")
+        let hasNavAction = normalizedUpper.contains("NAVEGAR") ||
+                           normalizedUpper.contains("CHEGUEI") ||
+                           normalizedUpper.contains("KM/H") ||
+                           normalizedUpper.contains("RECENTRALIZAR") ||
+                           normalizedUpper.contains("SEGURANCA") ||
+                           normalizedUpper.contains("MIN")
+        return hasStreetOrRoute && hasNavAction
     }
 
     /// A tela parece um card de oferta (preço + trajeto + botão), mesmo que o parser não tenha conseguido montá-lo.
@@ -1492,7 +1605,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         if let match = Self.acceptButtonPriceRegex.firstMatch(in: fullJoined, options: [], range: fullNsRange),
            match.numberOfRanges > 1,
            let range = Range(match.range(at: 1), in: fullJoined) {
-            let rawValue = fullJoined[range].replacingOccurrences(of: ",", with: ".")
+            let rawValue = fullJoined[range]
+                .replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: ",", with: ".")
             if let value = Double(rawValue), value >= 4.5, value <= 950.0 {
                 return value
             }
@@ -1566,6 +1681,37 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             }
         }
 
+        if steps.count < 2 {
+            var looseSteps: [(min: Int, km: Double)] = []
+            let matches = Self.stepLooseRegex.matches(in: fullText, options: [], range: nsFullRange)
+            for match in matches {
+                var hours = 0
+                if let hRange = Range(match.range(at: 1), in: fullText), let h = Int(fullText[hRange]) {
+                    hours = h
+                }
+                guard let mRange = Range(match.range(at: 2), in: fullText),
+                      let mins = Int(fullText[mRange]),
+                      let dRange = Range(match.range(at: 3), in: fullText),
+                      let uRange = Range(match.range(at: 4), in: fullText),
+                      let distVal = Double(fullText[dRange].replacingOccurrences(of: ",", with: ".")) else { continue }
+
+                let unit = fullText[uRange].lowercased()
+                let distKm = (unit == "m") ? (distVal / 1000.0) : distVal
+                let totalMins = (hours * 60) + mins
+
+                if distKm > 0 && totalMins > 0 {
+                    // Nunca reaproveita a linha de resumo da Uber como passo individual
+                    if let summary = summaryResult, totalMins == summary.min && abs(distKm - summary.km) < 0.05 {
+                        continue
+                    }
+                    looseSteps.append((min: totalMins, km: distKm))
+                }
+            }
+            if looseSteps.count > steps.count {
+                steps = looseSteps
+            }
+        }
+
         if steps.count >= 2 {
             let pKm = steps[0].km
             let tKm = steps[1].km
@@ -1611,8 +1757,8 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         }
     }
 
-    // MARK: - Envio UDP Local (127.0.0.1:9876) com Auto-Reconexão e Burst 3x para Aceite
-    private func setupUDPConnection() {
+    // MARK: - Envio UDP Local (127.0.0.1:9876) Thread-Safe na processingQueue com Auto-Reconexão e Burst 3x
+    private func setupUDPConnectionOnQueue() {
         udpConnection?.cancel()
         let connection = NWConnection(host: udpHost, port: udpPort, using: .udp)
         connection.stateUpdateHandler = { [weak self] state in
@@ -1628,15 +1774,18 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     }
 
     private func sendRawUDP(_ data: Data) {
-        if udpConnection == nil {
-            setupUDPConnection()
-        }
-        udpConnection?.send(content: data, completion: .contentProcessed({ [weak self] error in
-            if error != nil {
-                self?.setupUDPConnection()
-                self?.udpConnection?.send(content: data, completion: .contentProcessed({ _ in }))
+        processingQueue.async { [weak self] in
+            guard let self else { return }
+            if self.udpConnection == nil {
+                self.setupUDPConnectionOnQueue()
             }
-        }))
+            self.udpConnection?.send(content: data, completion: .contentProcessed({ [weak self] error in
+                if error != nil {
+                    self?.setupUDPConnectionOnQueue()
+                    self?.udpConnection?.send(content: data, completion: .contentProcessed({ _ in }))
+                }
+            }))
+        }
     }
 
     private func sendOfferViaUDP(_ payload: RideOfferPayload) {
