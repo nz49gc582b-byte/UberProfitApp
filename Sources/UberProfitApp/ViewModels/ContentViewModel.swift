@@ -96,6 +96,8 @@ public final class ContentViewModel: ObservableObject {
             .store(in: &cancellables)
 
         checkAndResetDailyTurn()
+        // Migra automaticamente formatos antigos (AUTO_COMPACT/SLIM) para o novo Mini Quadrado
+        config.pipLayoutStyleRaw = config.pipLayoutStyle.rawValue
         pipManager.setLayoutStyle(config.pipLayoutStyle)
         syncPiPShiftSummary()
     }

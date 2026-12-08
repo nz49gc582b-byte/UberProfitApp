@@ -80,41 +80,36 @@ public enum VisualAlertMode: String, CaseIterable, Sendable {
     }
 }
 
-/// Formato e tamanho da janela flutuante Picture-in-Picture (PiP)
+/// Formato e tamanho da janela flutuante Picture-in-Picture (PiP) — proporção fixa para nunca crescer sozinha
 public enum PiPLayoutStyle: String, CaseIterable, Sendable {
-    case autoCompact = "AUTO_COMPACT"
-    case slim = "SLIM"
-    case miniCorner = "MINI_CORNER"
+    case miniSquare = "MINI_SQUARE"
+    case compact = "COMPACT"
     case classic = "CLASSIC"
 
     public var title: String {
         switch self {
-        case .autoCompact: return "Auto-Compacto (Recomendado)"
-        case .slim: return "Faixa Fina (Sempre baixa)"
-        case .miniCorner: return "Mini Canto (Estreito)"
+        case .miniSquare: return "Mini Quadrado (Recomendado)"
+        case .compact: return "Compacto (Retangular)"
         case .classic: return "Cartão Clássico"
         }
     }
 
     public var shortTitle: String {
         switch self {
-        case .autoCompact: return "Auto-Compacto"
-        case .slim: return "Faixa Fina"
-        case .miniCorner: return "Mini Canto"
+        case .miniSquare: return "Mini Quadrado"
+        case .compact: return "Compacto"
         case .classic: return "Clássico"
         }
     }
 
     public var summary: String {
         switch self {
-        case .autoCompact:
-            return "Fica bem fina enquanto você dirige e expande só nos segundos da oferta."
-        case .slim:
-            return "Mantém altura reduzida o tempo todo para não cobrir abas e botões."
-        case .miniCorner:
-            return "Quadradinho estreito para encaixar no canto vazio do mapa."
+        case .miniSquare:
+            return "Menor largura possível no iPhone (~1/3 da tela com pinça). Encaixa no cantinho superior sem cobrir botões nem o card da corrida."
+        case .compact:
+            return "Retângulo compacto (~40% da largura com pinça), nunca muda de tamanho sozinho."
         case .classic:
-            return "Cartão tradicional grande com todas as informações."
+            return "Cartão horizontal tradicional com todas as informações."
         }
     }
 }

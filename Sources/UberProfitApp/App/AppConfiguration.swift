@@ -21,7 +21,7 @@ public final class AppConfiguration: ObservableObject {
     @AppStorage("voiceSpeechStyleRaw") public var voiceSpeechStyleRaw: String = VoiceSpeechStyle.full.rawValue
     @AppStorage("voiceSpeechRate") public var voiceSpeechRate: Double = 0.54
     @AppStorage("visualAlertModeRaw") public var visualAlertModeRaw: String = VisualAlertMode.both.rawValue
-    @AppStorage("pipLayoutStyleRaw") public var pipLayoutStyleRaw: String = PiPLayoutStyle.autoCompact.rawValue
+    @AppStorage("pipLayoutStyleRaw") public var pipLayoutStyleRaw: String = PiPLayoutStyle.miniSquare.rawValue
     @AppStorage("primaryMetricDisplayRaw") public var primaryMetricDisplayRaw: String = PrimaryMetricDisplay.gross.rawValue
     @AppStorage("showQuickGuide") public var showQuickGuide: Bool = true
     @AppStorage("currentTurnDate") public var currentTurnDate: String = ""
@@ -32,7 +32,7 @@ public final class AppConfiguration: ObservableObject {
     }
 
     public var pipLayoutStyle: PiPLayoutStyle {
-        get { PiPLayoutStyle(rawValue: pipLayoutStyleRaw) ?? .autoCompact }
+        get { PiPLayoutStyle(rawValue: pipLayoutStyleRaw) ?? .miniSquare }
         set { pipLayoutStyleRaw = newValue.rawValue }
     }
 

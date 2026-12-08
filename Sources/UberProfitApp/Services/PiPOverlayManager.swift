@@ -13,7 +13,7 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
 
     @Published public private(set) var isPiPActive: Bool = false
     @Published public private(set) var isPiPPossible: Bool = false
-    @Published public private(set) var layoutStyle: PiPLayoutStyle = .autoCompact
+    @Published public private(set) var layoutStyle: PiPLayoutStyle = .miniSquare
 
     public let displayLayer = AVSampleBufferDisplayLayer()
 
@@ -184,22 +184,19 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
         refreshTimer = timer
     }
 
-    /// Define o tamanho exato em pixels (sempre par) conforme o formato escolhido e o estado (espera vs oferta)
+    /// Define o tamanho FIXO em pixels (sempre par) conforme o formato escolhido.
+    /// Proporção fixa evita que o iOS re-expanda o PiP depois que o motorista diminui com pinça!
     private func activeCanvasSize() -> CGSize {
-        let hasActiveCard = (currentAnalysis != nil) || isShowingConfirmation
         switch layoutStyle {
-        case .autoCompact:
-            // Em espera: faixa bem baixa (4,2:1) que quase não ocupa tela; na oferta: expande para leitura instantânea
-            return hasActiveCard ? CGSize(width: 760, height: 284) : CGSize(width: 840, height: 200)
-        case .slim:
-            // Sempre faixa baixa fixa (3,96:1) — nunca muda de altura
-            return CGSize(width: 840, height: 212)
-        case .miniCorner:
-            // Selo estreito (1,29:1) — ideal para encaixar no cantinho vazio do mapa com gesto de pinça
-            return CGSize(width: 440, height: 340)
+        case .miniSquare:
+            // Quase quadrado (1,13:1): menor largura possível no iOS (~1/3 da tela com pinça)
+            return CGSize(width: 340, height: 300)
+        case .compact:
+            // Retângulo compacto (1,63:1): ~40% da largura da tela com pinça
+            return CGSize(width: 440, height: 270)
         case .classic:
-            // Cartão clássico refinado (2,47:1)
-            return CGSize(width: 760, height: 308)
+            // Cartão horizontal tradicional (2,16:1)
+            return CGSize(width: 580, height: 268)
         }
     }
 
@@ -318,17 +315,17 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
             ).replacingOccurrences(of: ".", with: ",")
             let rideWord = "CORR."
 
-            if layoutStyle == .miniCorner {
-                // Mini Canto (440 × 340)
-                let dotRect = CGRect(x: 28, y: 34, width: 18, height: 18)
+            if layoutStyle == .miniSquare {
+                // Mini Quadrado (340 × 300)
+                let dotRect = CGRect(x: 22, y: 26, width: 16, height: 16)
                 dotColor.setFill()
                 UIBezierPath(ovalIn: dotRect).fill()
 
                 drawFittedText(
                     statusLabel,
-                    in: CGRect(x: 56, y: 26, width: rect.width - 76, height: 36),
-                    maxFontSize: 26,
-                    minFontSize: 18,
+                    in: CGRect(x: 46, y: 18, width: rect.width - 64, height: 32),
+                    maxFontSize: 24,
+                    minFontSize: 16,
                     weight: .heavy,
                     color: UIColor.white.withAlphaComponent(0.88),
                     alignment: .left
@@ -337,42 +334,42 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
                 if shiftRideCount > 0 {
                     drawFittedText(
                         "\(profitStr) LIVRE",
-                        in: CGRect(x: 24, y: 112, width: rect.width - 48, height: 84),
-                        maxFontSize: 52,
-                        minFontSize: 28,
+                        in: CGRect(x: 18, y: 96, width: rect.width - 36, height: 76),
+                        maxFontSize: 48,
+                        minFontSize: 26,
                         weight: .black,
                         color: UIColor(red: 0.25, green: 0.90, blue: 0.56, alpha: 1.0),
                         alignment: .center
                     )
                     drawRoundedPill(
-                        in: CGRect(x: 56, y: 236, width: rect.width - 112, height: 54),
-                        radius: 14,
+                        in: CGRect(x: 40, y: 206, width: rect.width - 80, height: 50),
+                        radius: 13,
                         fill: UIColor.white.withAlphaComponent(0.08)
                     )
                     drawFittedText(
                         "TURNO • \(shiftRideCount) \(rideWord)",
-                        in: CGRect(x: 64, y: 244, width: rect.width - 128, height: 38),
-                        maxFontSize: 26,
-                        minFontSize: 16,
+                        in: CGRect(x: 48, y: 214, width: rect.width - 96, height: 34),
+                        maxFontSize: 24,
+                        minFontSize: 15,
                         weight: .bold,
-                        color: UIColor.white.withAlphaComponent(0.75),
+                        color: UIColor.white.withAlphaComponent(0.78),
                         alignment: .center
                     )
                 } else {
                     drawFittedText(
                         isReaderActive ? "Monitorando ofertas" : "Leitor desligado",
-                        in: CGRect(x: 24, y: 138, width: rect.width - 48, height: 60),
-                        maxFontSize: 34,
-                        minFontSize: 20,
+                        in: CGRect(x: 18, y: 118, width: rect.width - 36, height: 56),
+                        maxFontSize: 30,
+                        minFontSize: 18,
                         weight: .bold,
                         color: UIColor.white.withAlphaComponent(0.72),
                         alignment: .center
                     )
                     drawFittedText(
                         "TURNO • R$ 0,00 LIVRE",
-                        in: CGRect(x: 24, y: 244, width: rect.width - 48, height: 40),
-                        maxFontSize: 24,
-                        minFontSize: 16,
+                        in: CGRect(x: 18, y: 214, width: rect.width - 36, height: 36),
+                        maxFontSize: 22,
+                        minFontSize: 14,
                         weight: .semibold,
                         color: UIColor.white.withAlphaComponent(0.48),
                         alignment: .center
@@ -399,16 +396,17 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
                 )
 
                 if shiftRideCount > 0 {
+                    let pillW = min(rect.width * 0.40, 184)
                     drawRoundedPill(
-                        in: CGRect(x: rect.width - 230, y: topY - 4, width: 202, height: rect.height * 0.24),
+                        in: CGRect(x: rect.width - padX - pillW, y: topY - 4, width: pillW, height: rect.height * 0.24),
                         radius: 12,
                         fill: UIColor.white.withAlphaComponent(0.09)
                     )
                     drawFittedText(
                         "TURNO • \(shiftRideCount) \(rideWord)",
-                        in: CGRect(x: rect.width - 224, y: topY, width: 190, height: rect.height * 0.20),
+                        in: CGRect(x: rect.width - padX - pillW + 6, y: topY, width: pillW - 12, height: rect.height * 0.20),
                         maxFontSize: rect.height * 0.13,
-                        minFontSize: 16,
+                        minFontSize: 14,
                         weight: .bold,
                         color: UIColor.white.withAlphaComponent(0.80),
                         alignment: .center
@@ -464,20 +462,20 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
             let hourString = String(format: "R$ %.0f/h", shownHour)
             let profitStr = String(format: "%.2f", analysis.netProfitBRL).replacingOccurrences(of: ".", with: ",")
 
-            if layoutStyle == .miniCorner {
-                // MINI CANTO (440 × 340) — compacto e direto para leitura na quina do mapa
-                let pad: CGFloat = 18
-                let badgeW = drawAppBadge(source: analysis.offer.appSource, origin: CGPoint(x: pad, y: 18), height: 42)
+            if layoutStyle == .miniSquare {
+                // MINI QUADRADO (340 × 300) — compacto e super legível mesmo minimizado no cantinho
+                let pad: CGFloat = 14
+                let badgeW = drawAppBadge(source: analysis.offer.appSource, origin: CGPoint(x: pad, y: 14), height: 38)
                 drawRoundedPill(
-                    in: CGRect(x: pad + badgeW + 10, y: 18, width: rect.width - pad * 2 - badgeW - 10, height: 42),
-                    radius: 12,
+                    in: CGRect(x: pad + badgeW + 8, y: 14, width: rect.width - pad * 2 - badgeW - 8, height: 38),
+                    radius: 11,
                     fill: UIColor.black.withAlphaComponent(0.28)
                 )
                 drawFittedText(
                     analysis.verdict.rawValue,
-                    in: CGRect(x: pad + badgeW + 16, y: 22, width: rect.width - pad * 2 - badgeW - 22, height: 34),
-                    maxFontSize: 26,
-                    minFontSize: 16,
+                    in: CGRect(x: pad + badgeW + 14, y: 18, width: rect.width - pad * 2 - badgeW - 20, height: 30),
+                    maxFontSize: 24,
+                    minFontSize: 15,
                     weight: .black,
                     color: .white,
                     alignment: .center
@@ -486,9 +484,9 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
                 // R$/km gigante no centro
                 drawFittedText(
                     kmString,
-                    in: CGRect(x: pad, y: 78, width: rect.width - pad * 2, height: 96),
-                    maxFontSize: 74,
-                    minFontSize: 42,
+                    in: CGRect(x: pad, y: 66, width: rect.width - pad * 2, height: 88),
+                    maxFontSize: 66,
+                    minFontSize: 34,
                     weight: .black,
                     color: .white,
                     alignment: .center
@@ -496,15 +494,15 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
 
                 // Linha secundária: R$/h + Lucro Livre
                 drawRoundedPill(
-                    in: CGRect(x: pad, y: 188, width: rect.width - pad * 2, height: 64),
-                    radius: 14,
-                    fill: UIColor.black.withAlphaComponent(0.24)
+                    in: CGRect(x: pad, y: 166, width: rect.width - pad * 2, height: 56),
+                    radius: 12,
+                    fill: UIColor.black.withAlphaComponent(0.26)
                 )
                 drawFittedText(
-                    "\(hourString)  •  LUCRO R$ \(profitStr)",
-                    in: CGRect(x: pad + 10, y: 198, width: rect.width - pad * 2 - 20, height: 44),
-                    maxFontSize: 30,
-                    minFontSize: 18,
+                    "\(hourString) • LUCRO R$ \(profitStr)",
+                    in: CGRect(x: pad + 8, y: 174, width: rect.width - pad * 2 - 16, height: 40),
+                    maxFontSize: 26,
+                    minFontSize: 15,
                     weight: .heavy,
                     color: .white,
                     alignment: .center
@@ -519,9 +517,9 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
                 ).replacingOccurrences(of: ".", with: ",")
                 drawFittedText(
                     footer,
-                    in: CGRect(x: pad, y: 274, width: rect.width - pad * 2, height: 44),
-                    maxFontSize: 24,
-                    minFontSize: 15,
+                    in: CGRect(x: pad, y: 238, width: rect.width - pad * 2, height: 44),
+                    maxFontSize: 22,
+                    minFontSize: 13,
                     weight: .bold,
                     color: UIColor.white.withAlphaComponent(0.92),
                     alignment: .center
@@ -648,8 +646,8 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
             drawFittedText(
                 netStr,
                 in: CGRect(x: padX, y: centerY, width: rect.width - padX * 2, height: centerH),
-                maxFontSize: layoutStyle == .miniCorner ? 58 : (isSlim ? 64 : 78),
-                minFontSize: 32,
+                maxFontSize: layoutStyle == .miniSquare ? 52 : (isSlim ? 58 : 70),
+                minFontSize: 28,
                 weight: .black,
                 color: .white,
                 alignment: .center

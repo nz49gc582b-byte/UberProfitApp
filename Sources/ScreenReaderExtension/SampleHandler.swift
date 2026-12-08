@@ -147,9 +147,9 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         pattern: #"\+?\d{1,4}\s+corridas\b"#,
         options: [.caseInsensitive]
     )
-    // Marcador exclusivo de card de oferta: "R$ 1,25/km" ou "R$2,37/km"
+    // Marcador exclusivo de card de oferta: "R$ 1,25/km" ou "R$2,37/km" (captura o número para fallback quando o 2º passo fica coberto!)
     private static let cardRatePerKmRegex = try! NSRegularExpression(
-        pattern: #"(?:R\s*\$|RS)\s*\d{1,2}[.,]\d{2}\s*/\s*km"#,
+        pattern: #"(?:R\s*\$|RS|\$)\s*(\d{1,2}[.,]\d{2})\s*/\s*km"#,
         options: [.caseInsensitive]
     )
 
@@ -567,11 +567,34 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         let is99 = force99 || containsStandalone99(lowerSlice) || lowerSlice.contains("negocia") || lowerSlice.contains("pop nova") || lowerSlice.contains("corridas")
         let appSource = is99 ? "99" : "UBER"
 
-        let (pickupKm, tripKm, totalKm, pickupMin, tripMin, totalMin, stepCount) = extractStructuredSteps(from: sliceText)
+        var (pickupKm, tripKm, totalKm, pickupMin, tripMin, totalMin, stepCount) = extractStructuredSteps(from: sliceText)
 
-        // Na 99, cada card individual precisa ter os 2 passos (embarque + destino) dentro da sua própria fatia!
+        // Na 99, cada card individual normalmente tem 2 passos (embarque + destino).
+        // Porém, se o 2º passo estiver coberto (ex.: pelo PiP ou borda da tela — como na Foto 3),
+        // podemos recuperar a distância total exata pela taxa "R$ X,XX/km" impressa no topo do card da 99!
         if is99 && stepCount < 2 {
-            return nil
+            let nsRange = NSRange(sliceText.startIndex..<sliceText.endIndex, in: sliceText)
+            if let rateMatch = Self.cardRatePerKmRegex.firstMatch(in: sliceText, options: [], range: nsRange),
+               rateMatch.numberOfRanges > 1,
+               let rRange = Range(rateMatch.range(at: 1), in: sliceText),
+               let ratePerKm = Double(sliceText[rRange].replacingOccurrences(of: ",", with: ".")),
+               ratePerKm >= 0.40, ratePerKm <= 25.0 {
+                let inferredTotal = explicitFare / ratePerKm
+                let knownPickupKm = (stepCount == 1) ? totalKm : 0.0
+                let knownPickupMin = (stepCount == 1) ? totalMin : 0
+                if inferredTotal >= max(knownPickupKm + 0.15, 0.5) && inferredTotal <= 80.0 {
+                    pickupKm = knownPickupKm
+                    tripKm = max(inferredTotal - knownPickupKm, 0.2)
+                    totalKm = inferredTotal
+                    pickupMin = knownPickupMin
+                    tripMin = max(Int((tripKm * 2.4).rounded()), 2)
+                    totalMin = pickupMin + tripMin
+                    stepCount = 2
+                }
+            }
+            if stepCount < 2 {
+                return nil
+            }
         }
         guard totalKm >= 0.4, totalMin >= 1 else {
             return nil
@@ -737,24 +760,15 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
         }
 
         // 1. Motorista saiu para outro app (WhatsApp, Instagram, Waze, Google Maps, YouTube, Tela de Início...):
-        //    No modo livre encerra a oferta pendente para não registrar sozinho; em corrida encaixada apenas pausa sem concluir.
+        //    • Quando é CERTEZA de outro app (`otherApp == true`) no modo livre → encerra em 2 quadros (~0,5s).
+        //    • Quando NÃO é outro app (`otherApp == false`) → NÃO mata a oferta em 1,7s! A tela de embarque da 99
+        //      frequentemente anima o mapa por 2-4s ou fica com o endereço oculto sem imprimir "99" nem "Corrida".
         let otherApp = isOtherNonDriverApp(normalizedUpper)
         let tripUIContext = hasDriverContext(normalizedUpper) || hasMapOrTripUIContext(normalizedUpper)
-        let hasDriverEvidence = !otherApp && (
-            remnants != .none ||
-            isIdle ||
-            isListUI ||
-            isDropoff ||
-            tripUIContext ||
-            hasActiveTripOrNavigationIndicators(normalizedUpper) ||
-            sessionPoolForDecision.contains(where: { pickupMatches($0, in: normalizedUpper) })
-        )
-        if hasDriverEvidence {
-            foreignFrameCount = 0
-        } else {
+        if otherApp {
             foreignFrameCount += 1
             acceptedHitCount = 0
-            let limit = wasInActiveTripWhenOfferArrived ? Int.max : (otherApp ? 2 : 8)
+            let limit = wasInActiveTripWhenOfferArrived ? Int.max : 2
             if foreignFrameCount >= limit {
                 foreignFrameCount = 0
                 idleHitCount = 0
@@ -767,6 +781,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
             }
             return
         }
+        foreignFrameCount = 0
 
         // 2. "Aceita por outro motorista" / indisponível
         if isOfferTakenByAnotherDriverOrUnavailable(normalizedUpper) {
@@ -866,13 +881,19 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 ("INICIAR VIAGEM", "Iniciar viagem"),
                 ("INICIAR CORRIDA", "Iniciar corrida"),
                 ("INICIAR UBER", "Iniciar Uber"),
+                ("DESLIZE APOS CHEGAR", "Deslize após chegar (99)"),
+                ("DESLIZE AO CHEGAR", "Deslize ao chegar (99)"),
+                ("DESLIZE QUANDO CHEGAR", "Deslize quando chegar"),
                 ("DESLIZE PARA INICIAR", "Deslize para iniciar"),
                 ("DESLIZE PARA EMBARCAR", "Deslize para embarcar"),
                 ("DESLIZE PARA CHEGAR", "Deslize para chegar"),
                 ("DESLIZE PARA BUSCAR", "Deslize para buscar"),
                 ("IR PARA O EMBARQUE", "Ir para o embarque"),
+                ("IR ATE O EMBARQUE", "Ir até o embarque"),
+                ("IR ATE O PASSAGEIRO", "Ir até o passageiro"),
                 ("A CAMINHO DO EMBARQUE", "A caminho do embarque"),
                 ("LOCAL DE EMBARQUE", "Local de embarque"),
+                ("LOCAL DO EMBARQUE", "Local do embarque"),
                 ("PONTO DE EMBARQUE", "Ponto de embarque"),
                 ("EMBARQUE DE ", "Embarque de passageiro"),
                 ("EMBARCAR PASSAGEIRO", "Embarcar passageiro"),
@@ -882,6 +903,10 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 ("CHEGUEI", "Botão Cheguei"),
                 ("VOCE CHEGOU", "Você chegou"),
                 ("AGUARDANDO PASSAGEIRO", "Aguardando passageiro"),
+                ("TEMPO DE ESPERA", "Tempo de espera no embarque"),
+                ("ESPERA GRATUITA", "Espera gratuita no embarque"),
+                ("CODIGO DE SEGURANCA", "Código de segurança (PIN)"),
+                ("PIN DE SEGURANCA", "PIN de segurança"),
                 ("BUSCAR PASSAGEIRO", "Buscar passageiro"),
                 ("BUSCANDO PASSAGEIRO", "Buscando passageiro"),
                 ("PEGAR PASSAGEIRO", "Pegar passageiro"),
@@ -893,19 +918,21 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 ("NOTIFICAR PASSAGEIRO", "Notificar passageiro"),
                 ("LIGAR PARA PASSAGEIRO", "Ligar para passageiro"),
                 ("CONECTANDO AO PASSAGEIRO", "Conectando ao passageiro"),
+                ("INICIAR NAVEGACAO", "Iniciar navegação"),
                 ("CANCELAR VIAGEM", "Cancelar viagem"),
                 ("CANCELAR CORRIDA", "Cancelar corrida")
             ]
 
-            let ambiguousPatterns: Set<String> = [
+            // Como `otherApp` (WhatsApp/Instagram/Waze) e `isDropoff` já foram barrados acima,
+            // no modo livre "CHEGUEI" sem `driverContext` ainda vale 1 ponto (exige 2 quadros seguidos) em vez de ser ignorado!
+            let twoFramePatterns: Set<String> = [
                 "CHEGUEI", "VOCE CHEGOU", "ENCONTRAR COM", "ENCONTRO COM", "INDO ATE", "INDO BUSCAR"
             ]
 
             for item in pickupStrongPhrases where normalizedUpper.contains(item.pattern) {
-                let ambiguous = ambiguousPatterns.contains(item.pattern)
-                if ambiguous && !driverContext { continue }
+                let needsTwoFrames = twoFramePatterns.contains(item.pattern) && !driverContext
                 matchedReason = item.label
-                confidenceWeight = ambiguous ? 1 : 2
+                confidenceWeight = needsTwoFrames ? 1 : 2
                 break
             }
 
@@ -945,8 +972,8 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                 }
             }
 
-            // SINAL D: barra única de tempo/distância até o embarque, sem preço R$
-            if matchedReason == nil && remnants == .none && driverContext && elapsed >= 0.8, let pendingOffer = activeOfferPayload {
+            // SINAL D: barra única de tempo/distância até o embarque, sem preço R$ (exige 2 quadros seguidos; outros apps já barrados acima)
+            if matchedReason == nil && remnants == .none && elapsed >= 0.8, let pendingOffer = activeOfferPayload {
                 let (_, _, totalKm, _, _, totalMin, stepCount) = extractStructuredSteps(from: allScreenText)
                 if stepCount == 1 && totalKm > 0 && totalMin > 0 && totalMin <= max(pendingOffer.pickupMinutes + 6, 15) {
                     matchedReason = "Barra de deslocamento até embarque (\(totalMin) min)"
@@ -1287,6 +1314,8 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     private func hasStrongTripOnlyIndicators(_ normalizedUpper: String) -> Bool {
         return normalizedUpper.contains("INICIAR CORRIDA") ||
                normalizedUpper.contains("INICIAR VIAGEM") ||
+               normalizedUpper.contains("DESLIZE APOS CHEGAR") ||
+               normalizedUpper.contains("DESLIZE AO CHEGAR") ||
                normalizedUpper.contains("A CAMINHO D") ||
                normalizedUpper.contains("EMBARQUE DE ") ||
                normalizedUpper.contains("CANCELAR CORRIDA") ||
@@ -1391,7 +1420,7 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
     }
 
     /// Na 99 Motorista, a tela de deslocamento até o passageiro muitas vezes não imprime "99" nem "Corrida" — mostra
-    /// o endereço da rua + botões de mapa/contato ("Ir", "Navegar", "Ligar", "Chat", "min", "km").
+    /// o endereço da rua + botões de mapa/contato ("Ir", "Navegar", "Ligar", "Mensagem", "Deslize após chegar", "min", "km").
     /// Como `isOtherNonDriverApp` já bloqueia WhatsApp/Instagram/Waze/Maps, isso garante que o aceite da 99 não falhe.
     private func hasMapOrTripUIContext(_ normalizedUpper: String) -> Bool {
         let hasStreetOrRoute = normalizedUpper.contains("AVENIDA ") ||
@@ -1406,7 +1435,11 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                            normalizedUpper.contains("RECENTRALIZAR") ||
                            normalizedUpper.contains("SEGURANCA") ||
                            normalizedUpper.contains("MIN")
-        return hasStreetOrRoute && hasNavAction
+        let has99PickupDrawer = normalizedUpper.contains("DESLIZE APOS") ||
+                                normalizedUpper.contains("DESLIZE AO") ||
+                                (normalizedUpper.contains("LIGAR") && normalizedUpper.contains("MENSAGEM")) ||
+                                (normalizedUpper.contains("LIGAR") && normalizedUpper.contains("CHAT"))
+        return (hasStreetOrRoute && hasNavAction) || has99PickupDrawer
     }
 
     /// A tela parece um card de oferta (preço + trajeto + botão), mesmo que o parser não tenha conseguido montá-lo.
@@ -1574,9 +1607,15 @@ public final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable 
                upper.contains("99 • ACEITAR") ||
                upper.contains("99 • ATENCAO") ||
                upper.contains("99 • RECUSAR") ||
+               upper.contains("99 ACEITAR") ||
+               upper.contains("99 ATENCAO") ||
+               upper.contains("99 RECUSAR") ||
                upper.contains("UBER • ACEITAR") ||
                upper.contains("UBER • ATENCAO") ||
                upper.contains("UBER • RECUSAR") ||
+               upper.contains("UBER ACEITAR") ||
+               upper.contains("UBER ATENCAO") ||
+               upper.contains("UBER RECUSAR") ||
                upper.contains("UBER & 99 PROFIT") ||
                upper.contains("UBERPROFIT") ||
                upper.contains("MONITORANDO OFERTAS") ||
