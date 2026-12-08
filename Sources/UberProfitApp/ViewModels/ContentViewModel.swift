@@ -50,6 +50,7 @@ public final class ContentViewModel: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var didStartServices = false
+    private var wasBroadcastActive = false
     private let maxHistoryItems = 300
     private var lastAnnouncedSignature: String = ""
     private var lastAnnouncedTime: TimeInterval = 0
@@ -104,11 +105,18 @@ public final class ContentViewModel: ObservableObject {
 
     public func syncPiPShiftSummary() {
         let m = currentShiftMetrics
+        let readerOn = udpListener.broadcastActive
         pipManager.updateShiftSummary(
             rideCount: m.rideCount,
             netProfitBRL: m.netBRL,
-            readerActive: udpListener.broadcastActive
+            readerActive: readerOn
         )
+        // O PiP só abre automaticamente ao sair do app se o LEITOR estiver ligado!
+        // Se o motorista abriu o app só para ver Ganhos/Extratos com o leitor desligado, o PiP não aparece sozinho.
+        let allowAutoStart = (config.visualAlertMode != .notificationOnly) && readerOn
+        let readerJustStopped = wasBroadcastActive && !readerOn
+        wasBroadcastActive = readerOn
+        pipManager.setAutoStartEnabled(allowAutoStart, stopIfActive: readerJustStopped)
     }
 
     private func checkAndResetDailyTurn() {
@@ -175,7 +183,6 @@ public final class ContentViewModel: ObservableObject {
         keepAlive.start()
         notificationManager.requestAuthorizationIfNeeded()
         pipManager.setLayoutStyle(config.pipLayoutStyle)
-        pipManager.setAutoStartEnabled(config.visualAlertMode != .notificationOnly)
         syncPiPShiftSummary()
 
         voiceManager.onSpeechFinished = { [weak self] in

@@ -86,10 +86,10 @@ public final class PiPOverlayManager: NSObject, ObservableObject, @preconcurrenc
         }
     }
 
-    public func setAutoStartEnabled(_ enabled: Bool) {
+    public func setAutoStartEnabled(_ enabled: Bool, stopIfActive: Bool = false) {
         isAutoStartPreferred = enabled
         pipController?.canStartPictureInPictureAutomaticallyFromInline = enabled
-        if !enabled {
+        if !enabled && stopIfActive {
             stopPiPIfActive()
         }
     }

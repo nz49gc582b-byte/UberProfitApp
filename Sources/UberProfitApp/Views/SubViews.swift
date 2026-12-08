@@ -171,7 +171,8 @@ public struct SettingsHomeView: View {
                 }
                 .onChange(of: config.visualAlertModeRaw) { newValue in
                     let isNotificationOnly = (newValue == VisualAlertMode.notificationOnly.rawValue)
-                    viewModel.pipManager.setAutoStartEnabled(!isNotificationOnly)
+                    let allowAuto = !isNotificationOnly && viewModel.udpListener.broadcastActive
+                    viewModel.pipManager.setAutoStartEnabled(allowAuto, stopIfActive: isNotificationOnly)
                     if isNotificationOnly {
                         viewModel.notificationManager.requestAuthorizationIfNeeded()
                     }
